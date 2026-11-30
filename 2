@@ -1,118 +1,129 @@
-// ======== 2026-11: landing page of the links in the PCR emails ========
-// The links open the app with  &pcrtask=sap|po  and  &pcrid=<SharePoint ID>[,<ID>,...]  (see App.StartScreen).
-//   pcrtask=sap : Request Status  "Auto Approved"                    -> "SAP Updated"        (+ SAPUpdatedDate, SAPUpdatedBy)
-//   pcrtask=po  : BuyerStatus     "Buyer Pending PO Price Amendment" -> "PO Price Updated"   (+ POUpdatedDate,  POUpdatedBy)
-// A request is only changed while it is still in the "from" status, so a second click changes nothing
-// and the first date and name stay as they are. The update runs once per app session (varPcrLinkDone).
-// 2026-11-30: requests that go through the normal approval get BuyerStatus "Buyer To Amend PO Price After Approval" at submission.
-//   pcrtask=po then only works once the Request Status starts with "Approved" (set by the approval flows):
-//     not approved yet (still open)           -> nothing is changed, the buyer clicks the same link again later
-//     rejected, cancelled, not completed, ... -> nothing is changed
-If(
-    !IsBlank(Param("pcrtask")) && !varPcrLinkDone,
-    Set(varPcrLinkDone, true);
-    Set(varPcrLinkState, "working");
-    Set(varPcrTask, Lower(Trim(Param("pcrtask"))));
-    ClearCollect(
-        colPcrLink,
-        ForAll(
-            Filter(Split(Coalesce(Param("pcrid"), ""), ","), !IsBlank(Trim(Value))) As _i,
-            With(
-                { _id: IfError(Value(Trim(_i.Value)), -1) },
-                With(
-                    { _rec: LookUp('Price Change', ID = _id) },
-                    With(
-                        {
-                            _cur: If(varPcrTask = "sap", _rec.'Request Status', _rec.BuyerStatus),
-                            _from: If(varPcrTask = "sap", "Auto Approved", "Buyer Pending PO Price Amendment"),
-                            // 2026-11-30: buyer status of a request that was sent for approval, and its Request Status without outer spaces
-                            _from2: "Buyer To Amend PO Price After Approval",
-                            _st: Trim(Coalesce(_rec.'Request Status', "")),
-                            _to: If(varPcrTask = "sap", "SAP Updated", "PO Price Updated"),
-                            _who: If(varPcrTask = "sap", _rec.SAPUpdatedBy, _rec.POUpdatedBy),
-                            _when: If(varPcrTask = "sap", _rec.SAPUpdatedDate, _rec.POUpdatedDate)
-                        },
-                        With(
-                            {
-                                _res: If(
-                                    !(varPcrTask = "sap" || varPcrTask = "po"),
-                                    "BADLINK",
-                                    IsBlank(_rec),
-                                    "NOTFOUND",
-                                    _cur = _to,
-                                    "ALREADY",
-                                    // 2026-11-30: request sent for approval, buyer link clicked before the request is approved
-                                    varPcrTask = "po" && _cur = _from2 && !(StartsWith(_st, "Approved") || _st = "Auto Approved" || _st = "SAP Updated"),
-                                    If(
-                                        IsBlank(_st) || _st in ["Pending Approval / Feedback", "Pending Manager Approval", "CM Requesting More Info", "Sourcing Team Requesting More Info"],
-                                        "NOTAPPROVED",
-                                        "CLOSED"
-                                    ),
-                                    IsBlank(_cur) || (_cur <> _from && !(varPcrTask = "po" && _cur = _from2)),
-                                    "NOTPENDING",
-                                    IfError(
-                                        If(
-                                            IsBlank(
-                                                If(
-                                                    varPcrTask = "sap",
-                                                    Patch(
-                                                        'Price Change',
-                                                        _rec,
-                                                        { 'Request Status': "SAP Updated", SAPUpdatedDate: Now(), SAPUpdatedBy: User().FullName }
-                                                    ).ID,
-                                                    Patch(
-                                                        'Price Change',
-                                                        _rec,
-                                                        { BuyerStatus: "PO Price Updated", POUpdatedDate: Now(), POUpdatedBy: User().FullName }
-                                                    ).ID
-                                                )
-                                            ),
-                                            "ERROR: the update was not saved",
-                                            "DONE"
-                                        ),
-                                        "ERROR: " & FirstError.Message
-                                    )
-                                )
-                            },
-                            {
-                                rRes: If(StartsWith(_res, "ERROR"), "ERROR", _res),
-                                rText:
-                                    If(
-                                        IsBlank(_rec),
-                                        "Request ID " & Trim(_i.Value),
-                                        _rec.Title & " (PN " & _rec.PN & ", vendor " & _rec.'Vendor Code' & " " & _rec.'Vendor Name' & ")"
-                                    ) & " " &
-                                    If(
-                                        _res = "DONE",
-                                        "is now marked as " & _to & ".",
-                                        _res = "ALREADY",
-                                        "was already marked as " & _to &
-                                        If(!IsBlank(_who), " by " & _who, "") &
-                                        If(!IsBlank(_when), " on " & Text(_when, "[$-en-US]dd mmm yyyy hh:mm"), "") &
-                                        ". Nothing was changed.",
-                                        _res = "NOTAPPROVED",
-                                        "is not approved yet (Request Status: " & If(IsBlank(_st), "blank", _st) &
-                                        "). Nothing was changed. Please click this link again after the request is approved and the PO price is amended.",
-                                        _res = "CLOSED",
-                                        "was not changed: its Request Status is " & _st & ", so there is no approved price change to confirm.",
-                                        _res = "NOTPENDING" && varPcrTask = "sap",
-                                        "was not changed: its Request Status is " & If(IsBlank(_cur), "blank", _cur) &
-                                        ", and only Auto Approved requests can be marked as SAP Updated.",
-                                        _res = "NOTPENDING",
-                                        "was not changed: it is not waiting for a PO price amendment (Buyer Status is " &
-                                        If(IsBlank(_cur), "blank", _cur) & ").",
-                                        _res = "NOTFOUND",
-                                        "was not found in the Price Change list.",
-                                        _res = "BADLINK",
-                                        "was not changed: the link is not valid.",
-                                        "could not be updated (" & _res & "). Please click the link again later."
-                                    )
-                            }
-                        )
-                    )
-                )
-            )
+设计和公式都按新规则重做了，画板已更新：[Request Priority（无 donut）](https://claude.ai/artifact/Pn6LzUhSqqHr3eax4nA9mD#artboard-Main)。图里的数字和状态是示意数据，为了在一屏里画全四种行。
+
+## 我按这个规则实现的
+我查了你今天早上在 PCR app 那个对话里的改动，有一点你这里没提：正常审批的 request 提交时写的是一个新值 `Buyer To Amend PO Price After Approval`，auto-approve 的仍然是 `Buyer Pending PO Price Amendment`。下面的公式两个值都认。"已批准"的判断和 app 里 buyer link 的判断保持一致：Request Status 以 Approved 开头，或者是 Auto Approved / SAP Updated。
+
+| Request Status | Priority 列 | Buyer 列 |
+|---|---|---|
+| Pending Approval / Feedback | High / Normal | 永远空 |
+| Auto Approved | Auto-approved | PO Pending，buyer 点完变空 |
+| SAP Updated | 空 | PO Pending，buyer 点完变空 |
+| Approved by Strategic Sourcing / Manager / CM | 空 | PO Pending，buyer 点完变空 |
+| Rejected、Cancelled、Pending Manager Approval 等 | 空 | 空 |
+
+两格都空的行不显示。有一处是我的理解，请确认：Auto Approved 算已批准，所以 buyer 和 sourcing 可以同时 pending。如果你要 auto-approved 也等 sourcing 点完才显示 PO Pending，把 `Buyer` 公式里的 `"Auto Approved", ` 删掉即可。
+
+## 布局
+标题、slicer、High Priority Count 和大表不动；donut 和 Note 删掉。
+
+| Visual | Horizontal | Vertical | Width | Height |
+|---|---|---|---|---|
+| By Strategic Sourcing Personnel | 286 | 68 | 400 | 220 |
+| By Buyer | 689 | 68 | 359 | 220 |
+| Auto-approved Sourcing 卡片 | 1050 | 68 | 230 | 108 |
+| Buyer PO Pending 卡片 | 1050 | 179 | 230 | 109 |
+
+右边一列从上到下是三张卡片，标题下面并排两张表。大表的顺序是 High、Auto-approved、Normal，最后才是只剩 Buyer 的行。这类行以后会很多，放最下面不会把 sourcing 要批的压下去。
+
+## DAX（替代早上那份，整段覆盖，按顺序）
+
+```dax
+Buyer =
+VAR _status = TRIM ( 'Price Change Flag'[Request Status] )
+VAR _approved =
+    LEFT ( _status, 8 ) = "Approved"
+        || _status IN { "Auto Approved", "SAP Updated" }
+VAR _waiting =
+    'Price Change Flag'[BuyerStatus]
+        IN { "Buyer Pending PO Price Amendment", "Buyer To Amend PO Price After Approval" }
+RETURN
+    IF ( _approved && _waiting, "PO Pending" )
+```
+```dax
+Aging Days =
+VAR _status = TRIM ( 'Price Change Flag'[Request Status] )
+RETURN
+IF (
+    _status = "Auto Approved"
+        || ( _status = "SAP Updated" && NOT ISBLANK ( 'Price Change Flag'[Buyer] ) ),
+    DATEDIFF ( 'Price Change Flag'[Approver Action Date], TODAY (), DAY ),
+    IF (
+        'Price Change Flag'[Status] = "Closed" && ISBLANK ( 'Price Change Flag'[Buyer] ),
+        BLANK (),
+        IF (
+            'Price Change Flag'[Created] < 'Price Change Flag'[Date],
+            TODAY () - 'Price Change Flag'[Created],
+            TODAY () - 'Price Change Flag'[Date]
         )
-    );
-    Set(varPcrLinkState, "done")
+    )
 )
+```
+```dax
+Priority Sort =
+VAR _status = TRIM ( 'Price Change Flag'[Request Status] )
+VAR _po     = TRIM ( 'Price Change Flag'[PO Number] )
+VAR _pdt    = 'Price Change Flag'[PDT]
+VAR _aging  = 'Price Change Flag'[Aging Days]
+VAR _hasPO  = NOT ISBLANK ( _po ) && CONTAINSSTRING ( _po, "45" ) && LEN ( _po ) >= 10
+RETURN
+SWITCH (
+    TRUE (),
+    _status = "Auto Approved",                  2,
+    _status <> "Pending Approval / Feedback",   4,
+    NOT _hasPO,                                 3,
+    _pdt < 60,                                  1,
+    _pdt <= 90 && _aging > 14,                  1,
+    _pdt > 90  && _aging > 30,                  1,
+    3
+)
+```
+```dax
+Priority =
+SWITCH ( 'Price Change Flag'[Priority Sort], 1, "High", 2, "Auto-approved", 3, "Normal" )
+```
+```dax
+Is Open =
+IF (
+    NOT ISBLANK ( 'Price Change Flag'[Priority] ) || NOT ISBLANK ( 'Price Change Flag'[Buyer] ),
+    "Yes",
+    "No"
+)
+```
+```dax
+Buyer Pending =
+COALESCE (
+    CALCULATE (
+        COUNTROWS ( 'Price Change Flag' ),
+        'Price Change Flag'[Buyer] = "PO Pending",
+        REMOVEFILTERS ( 'Price Change Flag'[Priority], 'Price Change Flag'[Priority Sort] )
+    ),
+    0
+)
+```
+```dax
+Buyer Tag Color = IF ( SELECTEDVALUE ( 'Price Change Flag'[Buyer] ) = "PO Pending", "#2F5597" )
+```
+```dax
+Buyer Tag Font = IF ( SELECTEDVALUE ( 'Price Change Flag'[Buyer] ) = "PO Pending", "#FFFFFF" )
+```
+
+粘完后确认 `Priority` 的 Sort by column 是 `Priority Sort`。早上建的 `Normal Count` 和 `Sourcing Pending` 用不到了，可以删。
+
+## Visual 步骤
+1. **大表**：filter 换成 `Is Open` = Yes（删掉 Request Status 的 filter）；`Buyer` 放在 Priority 后面，`Requestor Name` 放在 Action Owner 后面；Cell elements 里给 Buyer 设 Background color 和 Font color，都选 Field value，分别指向 `Buyer Tag Color` 和 `Buyer Tag Font`；按 Priority 升序排。
+2. **Sourcing 卡片**：标题改成 Auto-approved Sourcing，按上表调位置，measure 不换。
+3. **Buyer 卡片**：复制 Sourcing 卡片，measure 换成 `Buyer Pending`，标题 Buyer PO Pending，背景 `#2F5597`，删掉它上面的 `Priority` filter。
+4. **By Buyer**：复制 sourcing 矩阵；Rows 换成 `Requestor Name`，清空 Columns，Values 保留 `Total Price Changes` 并重命名为 PO Pending；删掉带过来的 `Priority` 和 `Strategic Sourcing Personnel` 两个 filter；加 filter `Buyer` = PO Pending。
+5. **Slicer**：Part Number 和 CM Vendor 上的 `Priority` filter 换成 `Is Open` = Yes。
+
+## 核对
+- **改完 DAX 时**：High Priority Count、Auto-approved、Normal 的数字应该和改之前一样。
+- **Buyer**：Buyer 卡片 = By Buyer 的 Total = 大表里蓝色标签的行数。
+- **规则**：Priority 是 High 或 Normal 的行，Buyer 一格必须是空的。
+- **实测**：用你今天测 link 的那条 request 走一遍。批准前没有蓝色，批准并刷新后它掉到表格下方、只剩蓝色，buyer 点完再刷新后消失。
+
+## 两点说明
+- **验证范围**：我把这套列逻辑在你 25 号的 pbix 数据上模拟过，各种状态组合都符合上表。但我跑不了 Power BI，上面的实测请做一次。
+- **Aging**：已批准、只等 buyer 的行，Aging 从提交日算，不是批准日。原因是 `Approver Action Date` 不可靠：25 号的数据里，9 月以来已批准的 355 条有 119 条是空的。
+
+另外，这次改动之前提交、现在还在审批中的 request 没有 BuyerStatus，批准后不会出现在 PO Pending 里。
