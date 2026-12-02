@@ -1,31 +1,14 @@
 let
-    Source = Sql.Database("SCGREPORTING", "DUN02_HESDATAMART01", [Query="SELECT #(lf)    [QLTY_NTFCNTN_ITM_TSK].[NTFCTN_NBR],#(lf)    [SEQ_TSK_NBR],#(lf)    [CD_GRP],#(lf)    [TSK_CD],#(lf)    [SHRT_TXT],#(lf)    [CREATED_BY],#(lf)    [CREATED_DT],#(lf)    [CHNGED_BY],#(lf)    [CHNGED_DT],#(lf)    [PLN_STRT_DT],#(lf)    [PLN_END_DT],#(lf)    [PRIM_LNG],#(lf)    [CMPLTED_DT],#(lf)    [RESP_FOR],#(lf)    [ITM_UOM],#(lf)    [PRSNL].[DSPLY_NM],#(lf)    [ACTV_FLG],#(lf)    [CNTRY_NM],#(lf)    srt_nbr#(lf)FROM #(lf)    [DUN02_HESDATAMART01].[dbo].[QLTY_NTFCNTN_ITM_TSK] WITH (NOLOCK)#(lf)LEFT JOIN  #(lf)    [DUN02_HESDATAMART01].[dbo].[PRSNL] WITH (NOLOCK)#(lf)    ON [PRSNL].USR_ID = [RESP_FOR]#(lf)WHERE #(lf)    itm_nbr = '0'#(lf)    AND RESP_FOR <> ''#(lf)    AND [PRSNL].[DSPLY_NM] IS NOT NULL#(lf)    AND [QLTY_NTFCNTN_ITM_TSK].DEL_FLG <> 'X'#(lf) AND [CREATED_DT] >= DATEADD(YEAR,-2,GETDATE())#(lf)"]),
-    #"Changed Type" = Table.TransformColumnTypes(Source,{{"SEQ_TSK_NBR", type text}, {"srt_nbr", type text}}),
-    #"Trimmed Text" = Table.TransformColumns(#"Changed Type",{{"NTFCTN_NBR", each Text.TrimStart(_,"0"), type text}, {"TSK_CD", each Text.TrimStart(_,"0"), type text}}),
-    #"Merged Queries" = Table.NestedJoin(#"Trimmed Text", {"NTFCTN_NBR"}, #"SQL_Qnotes Complete", {"QMNUM"}, "SQL_Qnotes Complete", JoinKind.LeftAnti),
-    #"Removed Columns" = Table.RemoveColumns(#"Merged Queries",{"SQL_Qnotes Complete"}),
-    #"Merged Queries1" = Table.NestedJoin(#"Removed Columns", {"NTFCTN_NBR"}, #"SQL_Qnotes Delete", {"QMNUM"}, "SQL_Qnotes Delete", JoinKind.LeftAnti),
-    #"Removed Columns1" = Table.RemoveColumns(#"Merged Queries1",{"SQL_Qnotes Delete"}),
-    #"Filtered Rows" = Table.SelectRows(#"Removed Columns1", each [DSPLY_NM] = "Jiang Zheng Chua" or [DSPLY_NM] = "Aaron Yu Dongsheng" or [DSPLY_NM] = "Venkateshwar Reddy A" or [DSPLY_NM] = "Aloysius Hong" or [DSPLY_NM] = "Bablu Mishra" or [DSPLY_NM] = "Bhaskar Vijay" or [DSPLY_NM] = "Dean Pang" or [DSPLY_NM] = "Dinesha Malleshappa" or [DSPLY_NM] = "Divya Ganesh" or [DSPLY_NM] = "Donny Tan" or [DSPLY_NM] = "Enez Yap" or [DSPLY_NM] = "Gaurav M S" or [DSPLY_NM] = "Harish Govardhan" or [DSPLY_NM] = "Helen Leow" or [DSPLY_NM] = "Lay Bee Ong" or [DSPLY_NM] = "Lena Tan" or [DSPLY_NM] = "Mitra Thonepalli" or [DSPLY_NM] = "Mook Weng Siong" or [DSPLY_NM] = "Natasha Yeoh" or [DSPLY_NM] = "Paul Teh Hock Woon" or [DSPLY_NM] = "Rohith S P" or [DSPLY_NM] = "Sagayajohn Britto Susaiarul" or [DSPLY_NM] = "Sky Thew Guat Hoon" or [DSPLY_NM] = "Soham Harshe" or [DSPLY_NM] = "Soon Kiat See" or [DSPLY_NM] = "Sunil BR" or [DSPLY_NM] = "Ullas Udayshankar" or [DSPLY_NM] = "Verelee Lee Hwee Tee" or [DSPLY_NM] = "Woei Ik Leong" or [DSPLY_NM] = "Xiu Hui, Drusilla Chong" or [DSPLY_NM] = "Yuying Wang" or [DSPLY_NM] = "Doreen Teo" or [DSPLY_NM] = "Mohamadali Mulla" or [DSPLY_NM] = "Umme Salma" or [DSPLY_NM] = "Mrutyunjay Muttayya Ghantimath" or [DSPLY_NM] = "Carolyn Loh" or [DSPLY_NM] = "Malven Loh Yu Wei" or [DSPLY_NM] = "Kavya HS" or [DSPLY_NM] = "Yongsheng Hu" or [DSPLY_NM] = "Kantitat Leelaworaset" or [DSPLY_NM] = "Spoorthi Ramegowda" or [DSPLY_NM] = "Seth Low" or [DSPLY_NM] = "Henry Yong Kam Hong"),
-    #"Duplicated Column" = Table.DuplicateColumn(#"Filtered Rows", "NTFCTN_NBR", "NTFCTN_NBR - Copy"),
-    #"Duplicated Column1" = Table.DuplicateColumn(#"Duplicated Column", "SEQ_TSK_NBR", "SEQ_TSK_NBR - Copy"),
-    #"Merged Columns" = Table.CombineColumns(#"Duplicated Column1",{"NTFCTN_NBR - Copy", "SEQ_TSK_NBR - Copy"},Combiner.CombineTextByDelimiter("_", QuoteStyle.None),"NOTIF_TASK"),
-    #"Reordered Columns" = Table.ReorderColumns(#"Merged Columns",{"NOTIF_TASK", "NTFCTN_NBR", "SEQ_TSK_NBR", "CD_GRP", "TSK_CD", "SHRT_TXT", "CREATED_BY", "CREATED_DT", "CHNGED_BY", "CHNGED_DT", "PLN_STRT_DT", "PLN_END_DT", "PRIM_LNG", "CMPLTED_DT", "RESP_FOR", "ITM_UOM", "DSPLY_NM", "ACTV_FLG", "CNTRY_NM", "srt_nbr"}),
-    #"Removed Duplicates" = Table.Distinct(#"Reordered Columns", {"NOTIF_TASK"}),
-    #"Removed Errors" = Table.RemoveRowsWithErrors(#"Removed Duplicates", {"NOTIF_TASK"}),
-    #"Merged Queries5" = Table.NestedJoin(#"Removed Errors", {"NTFCTN_NBR"}, #"SQL_Qnotes Dtl", {"NTFCTN_NBR"}, "SQL_Qnotes Dtl", JoinKind.LeftOuter),
-    #"Expanded SQL_Qnotes Dtl1" = Table.ExpandTableColumn(#"Merged Queries5", "SQL_Qnotes Dtl", {"MTRL_NBR", "PO_NBR", "PO_ITM_NBR", "VNDR_NBR", "CMPLNT_QTY", "RTRN_DLVRY_QTY", "SHRT_DSC", "NTFCTN_TYPE_CD"}, {"MTRL_NBR", "PO_NBR", "PO_ITM_NBR", "VNDR_NBR", "CMPLNT_QTY", "RTRN_DLVRY_QTY", "SHRT_DSC", "NTFCTN_TYPE_CD"}),
-    #"Merged Queries4" = Table.NestedJoin(#"Expanded SQL_Qnotes Dtl1", {"MTRL_NBR"}, SQL_PPX, {"MTRL_NBR"}, "SQL_PPX", JoinKind.LeftOuter),
-    #"Expanded SQL_PPX" = Table.ExpandTableColumn(#"Merged Queries4", "SQL_PPX", {"PPX (USD)"}, {"SQL_PPX.PPX (USD)"}),
-    #"Merged Queries2" = Table.NestedJoin(#"Expanded SQL_PPX", {"NOTIF_TASK"}, #"Excel_Qnote Comments", {"NOTIF_TASK"}, "Excel_Qnote Comments", JoinKind.LeftOuter),
-    #"Expanded Excel_Qnote Comments" = Table.ExpandTableColumn(#"Merged Queries2", "Excel_Qnote Comments", {"Comments"}, {"Excel_Qnote Comments.Comments"}),
-    #"Merged Queries3" = Table.NestedJoin(#"Expanded Excel_Qnote Comments", {"RESP_FOR"}, Excel_PGrp, {"HAL ID"}, "Excel_PGrp", JoinKind.LeftOuter),
-    #"Expanded Excel_PGrp" = Table.ExpandTableColumn(#"Merged Queries3", "Excel_PGrp", {"PGRP", "Buyer"}, {"Excel_PGrp.PGRP", "Excel_PGrp.Buyer"}),
-    #"Duplicated Column2" = Table.DuplicateColumn(#"Expanded Excel_PGrp", "Excel_PGrp.PGRP", "Excel_PGrp.PGRP - Copy"),
-    Custom1 = Table.TransformColumns(#"Duplicated Column2", {{"Excel_PGrp.PGRP", each Text.Start(Text.From(_, "en-SG"), 1), type text}}),
-    #"Merged Queries6" = Table.NestedJoin(Custom1, {"VNDR_NBR"}, #"Excel_Buyer-Vendor Allocation", {"Vendor Code"}, "Excel_Buyer-Vendor Allocation", JoinKind.LeftOuter),
-    #"Expanded Excel_Buyer-Vendor Allocation" = Table.ExpandTableColumn(#"Merged Queries6", "Excel_Buyer-Vendor Allocation", {"Tactical Team", "Strategic Team"}, {"Excel_Buyer-Vendor Allocation.Tactical Team", "Excel_Buyer-Vendor Allocation.Strategic Team"}),
-    #"Added Custom" = Table.AddColumn(#"Expanded Excel_Buyer-Vendor Allocation", "HAL Core Sourcing", each if [Excel_PGrp.Buyer] <> null then if [#"Excel_PGrp.PGRP - Copy"] = "666" or [Excel_PGrp.PGRP] = "R" then [#"Excel_Buyer-Vendor Allocation.Tactical Team"] else [#"Excel_Buyer-Vendor Allocation.Strategic Team"] else [#"Excel_Buyer-Vendor Allocation.Tactical Team"]),
-    #"Added Custom1" = Table.AddColumn(#"Added Custom", "Task Group", each if [TSK_CD] = "1" then "Supplementary Delivery" else if [TSK_CD] = "2" then "Return Goods" else if [TSK_CD] = "3" then "Replacement" else if [TSK_CD] = "4" then "Price Reduction" else if [TSK_CD] = "5" then "Selection" else if [TSK_CD] = "6" then "Rework" else if [TSK_CD] = "7" then "Cost Reimbursement" else null)
+    Source = Sql.Database("scgreporting", "dun02_hesdatamart01", [Query="SELECT #(lf)    [QMNUM]#(lf)FROM #(lf)    [DUN02_HESDATAMART01].[dbo].[QLTY_NTFCTN_STAT] WITH (NOLOCK)#(lf)WHERE #(lf)    STAT = 'I0076'#(lf)    AND INACT <> 'X'#(lf)    AND COALESCE(UPDTMS, Change_Date) >= '2024-01-01' "]),
+    #"Trimmed Text" = Table.TransformColumns(Source,{{"QMNUM", each Text.TrimStart(_,"0"), type text}})
 in
-    #"Added Custom1"
+    #"Trimmed Text"
+
+
+
+
+    let
+    Source = Sql.Database("scgreporting", "dun02_hesdatamart01", [Query="SELECT #(lf)    [QMNUM]#(lf)FROM #(lf)    [DUN02_HESDATAMART01].[dbo].[QLTY_NTFCTN_STAT] WITH (NOLOCK)#(lf)WHERE #(lf)    STAT = 'I0072'#(lf)    AND INACT <> 'X'#(lf)    AND COALESCE(UPDTMS, Change_Date) >= '2024-01-01' "]),
+    #"Trimmed Text" = Table.TransformColumns(Source,{{"QMNUM", each Text.TrimStart(_,"0"), type text}})
+in
+    #"Trimmed Text"
