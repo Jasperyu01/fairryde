@@ -1,3 +1,38 @@
+四项检查都通过了，新查询已经写好。M 代码我这边没法实际运行，所以第一次刷新如果报错，把报错截图发我。
+
+检查结果：
+- **拆清单：** 服务器支持，测试返回的 16 行阶梯和上午一致。
+- **索引：** 两张条件表都没有索引（895 万行和 327 万行），所以 5 万多个记录号一次查完，不分批。
+- **供应商名称：** `VNDR` 表可以用，11 月新建的供应商也在里面。
+
+## 第 1 步：先在 SSMS 验证
+
+打开 `ScalePrice_SQL_check.sql`，整个文件按 F5。它是只读的，用和 Power BI 一样的写法把 52,584 个记录号交给服务器。
+
+出来 3 个表格，对照下面几条：
+
+| 看哪里 | 应该是 |
+|---|---|
+| `LINE_ROWS` | 20 万左右（记下这个数，后面要用） |
+| `RECORDS_FOUND` | 接近 52,584 |
+| `AMOUNT_NOT_NUMERIC`、`RATE_NOT_NUMERIC`、`PRICING_UNIT_ZERO` | 都是 0 |
+| `VENDORS_FOUND` | 546 或非常接近 |
+| 第 3 个表格 | 16 行，和上午的阶梯一样 |
+| 右下角执行时间 | 1 分钟以内 |
+
+都对就继续。有一条不对就先停，把截图发我。
+
+## 第 2 步：Power BI 准备
+
+1. 复制一份 pbix 做备份。
+2. 确认 `ScalePrice_SAP_Export.xlsx` 已经在 OneDrive 桌面。放在别处的话，改下面代码里 `ExportPath` 那一行。
+3. 如果之前取消过 Include in report refresh，现在把 `dim_ScalePrice`、`ScalePrice_Fit`、`ScalePrice_Tiers`、`dim_Material`、`PO_Past30d` 重新勾上。
+
+## 第 3 步：新建 ScalePrice_Base
+
+Transform data → New Source → Blank Query → Advanced Editor，贴入下面的代码，点 Done。把查询改名为 `ScalePrice_Base`（一字不差），右键它，取消勾选 Enable load。
+
+```
 // ============================================================
 // Query name: ScalePrice_Base        (Enable load = OFF)
 // Replaces the retired view [PowerBI].[STAGING].[V_ZCLS_PRICE_SCALES_REPORTING].
@@ -83,9 +118,7 @@ let
     Bridge2   = Table.AddColumn(Bridge1, "PORG_RANK", each if [PORG] = "AP01" then 0 else 1, Int64.Type),
     Bridge    = Table.Buffer(Table.Distinct(Bridge2, {"KNUMH"})),
     Keys      = List.Sort(Bridge[KNUMH]),
-    // The datamart stores vendor numbers zero-padded (0001033703), so both forms are sent.
-    VendorIds = List.Distinct(List.Transform(Bridge[SUPPLIER], each Text.TrimStart(_, "0"))),
-    Vendors   = List.Sort(List.Distinct(VendorIds & List.Transform(VendorIds, each Text.PadStart(_, 10, "0")))),
+    Vendors   = List.Sort(List.Distinct(List.Transform(Bridge[SUPPLIER], each Text.TrimStart(_, "0")))),
     Checked   = if List.IsEmpty(Keys)
                 then error Error.Record("ScalePrice_Base", "No usable rows in the SAP export. Check plant 2750, the Condition record no. column and the file path: " & ExportPath)
                 else Keys,
@@ -206,3 +239,227 @@ let
     Result    = Table.Buffer(Typed)
 in
     Result
+```
+
+预览要读 9 MB 的导出文件再查 SQL，等一两分钟是正常的。期间可能弹出三种提示：
+
+- **Native Database Query：** 点 Run，会出现两次（阶梯和供应商名称各一次）。
+- **Information is required about data privacy：** 点 Continue，几个来源都选 Organizational，或者勾 Ignore Privacy Levels checks for this file，然后 Save。
+- **SharePoint 登录：** 选 Organizational account，Sign in，再 Connect。
+
+预览出来应该是 11 列：SUPPLIER、VENDOR_NAME、MATERIAL、PRICING_UNIT、SCALE_QTY、UOM、COND_RATE、AMOUNT、COND_CURRENCY、EXCHNG_RT、VALID_TO。
+
+## 第 4 步：替换三个查询
+
+每个查询都是：选中它，打开 Advanced Editor，把内容全部替换成对应的代码，点 Done。
+
+**dim_ScalePrice**
+
+```
+// ============================================================
+// Query name: dim_ScalePrice
+// Active scale prices, plant 2750. Same columns as before.
+// Source is now ScalePrice_Base (SAP export + SQL KONP/KONM)
+// instead of the retired view V_ZCLS_PRICE_SCALES_REPORTING.
+// ============================================================
+let
+    Base = ScalePrice_Base,
+    // Same rules as the old SQL: scale price if there is one, otherwise the base amount;
+    // non-USD prices are multiplied by EXCHNG_RT.
+    Priced = Table.AddColumn(Base, "_p", each
+        let
+            raw  = if [COND_RATE] <> null and [COND_RATE] <> 0 then [COND_RATE] else [AMOUNT],
+            unit = raw / [PRICING_UNIT],
+            fx   = if [COND_CURRENCY] = "USD" then 1 else [EXCHNG_RT]
+        in
+            [PRICE_PER_PRICING_UNIT = raw, PRICE_PER_UNIT = unit,
+             PRICE_PER_PRICING_UNIT_USD = raw * fx, PRICE_PER_UNIT_USD = unit * fx]),
+    Expanded = Table.ExpandRecordColumn(Priced, "_p",
+        {"PRICE_PER_PRICING_UNIT", "PRICE_PER_UNIT", "PRICE_PER_PRICING_UNIT_USD", "PRICE_PER_UNIT_USD"}),
+    Renamed = Table.RenameColumns(Expanded, {{"SUPPLIER", "VENDOR_CODE"}}),
+    WithPart = Table.AddColumn(Renamed, "PART_NUMBER", each Text.TrimStart([MATERIAL], "0"), type text),
+    Source = Table.SelectColumns(WithPart, {
+        "VENDOR_CODE", "VENDOR_NAME", "PART_NUMBER", "PRICING_UNIT", "SCALE_QTY", "UOM",
+        "PRICE_PER_PRICING_UNIT", "PRICE_PER_UNIT", "PRICE_PER_PRICING_UNIT_USD", "PRICE_PER_UNIT_USD",
+        "COND_CURRENCY", "EXCHNG_RT", "VALID_TO"}),
+    Typed = Table.TransformColumnTypes(Source, {
+        {"VENDOR_CODE",                 type text},
+        {"VENDOR_NAME",                 type text},
+        {"PART_NUMBER",                 type text},
+        {"PRICING_UNIT",                type number},
+        {"SCALE_QTY",                   type number},
+        {"UOM",                         type text},
+        {"PRICE_PER_PRICING_UNIT",      type number},
+        {"PRICE_PER_UNIT",              type number},
+        {"PRICE_PER_PRICING_UNIT_USD",  type number},
+        {"PRICE_PER_UNIT_USD",          type number},
+        {"COND_CURRENCY",               type text},
+        {"EXCHNG_RT",                   type number},
+        {"VALID_TO",                    type datetime}
+    }),
+    #"Trimmed Vendor" = Table.TransformColumns(Typed, {
+        {"VENDOR_CODE", each Text.TrimStart(_, "0"), type text}
+    })
+in
+    #"Trimmed Vendor"
+```
+
+**ScalePrice_Fit**
+
+```
+// ============================================================
+// Query name: ScalePrice_Fit
+// Output: one row per VENDOR_CODE + PART_NUMBER with power-law
+//         fit coefficients from active scale prices (Plant 2750)
+//
+// Model:  ln(P) = ln(a) + b * ln(Q)   i.e.  P(Q) = a * Q^b
+// Prediction (anchored at the highest tier, done later in DAX):
+//         P_pred(Q) = MaxTierPrice_USD * (Q / MaxTierQty) ^ b
+//
+// B_Full = OLS slope over all tiers (robust trend)
+// B_Last = slope of the last two tiers only (tail trend)
+// The two together form the negotiation band.
+//
+// Source: ScalePrice_Base (SAP export + SQL KONP/KONM), which
+// replaced the retired view V_ZCLS_PRICE_SCALES_REPORTING.
+// PRICE_PER_UNIT_USD = price * EXCHNG_RT / PRICING_UNIT, as before.
+// ============================================================
+let
+    Source = Table.SelectColumns(
+        Table.AddColumn(
+            Table.RenameColumns(ScalePrice_Base, {{"SUPPLIER", "VENDOR_CODE"}, {"MATERIAL", "PART_NUMBER"}}),
+            "PRICE_PER_UNIT_USD",
+            each
+                let
+                    raw = if [COND_RATE] <> null and [COND_RATE] <> 0 then [COND_RATE] else [AMOUNT],
+                    fx  = if [COND_CURRENCY] = "USD" then 1 else [EXCHNG_RT]
+                in
+                    raw * fx / [PRICING_UNIT],
+            type nullable number),
+        {"VENDOR_CODE", "VENDOR_NAME", "PART_NUMBER", "UOM", "SCALE_QTY", "PRICE_PER_UNIT_USD"}),
+
+    // Align keys with the PO query (leading-zero trim, defensive)
+    TrimZeros = Table.TransformColumns(Source, {
+        {"VENDOR_CODE", each Text.TrimStart(Text.From(_), "0"), type text},
+        {"PART_NUMBER", each Text.TrimStart(Text.From(_), "0"), type text}
+    }),
+    Typed = Table.TransformColumnTypes(TrimZeros, {
+        {"SCALE_QTY", type number}, {"PRICE_PER_UNIT_USD", type number}
+    }),
+
+    // Drop unusable rows, dedupe repeated tiers
+    Clean = Table.SelectRows(Typed, each
+        [SCALE_QTY] <> null and [SCALE_QTY] > 0 and
+        [PRICE_PER_UNIT_USD] <> null and [PRICE_PER_UNIT_USD] > 0),
+    Dedup = Table.Distinct(Clean, {"VENDOR_CODE", "PART_NUMBER", "SCALE_QTY"}),
+
+    // Closed-form OLS on (ln Q, ln P) per vendor-material group
+    Grouped = Table.Group(Dedup, {"VENDOR_CODE", "PART_NUMBER"}, {
+        {"VENDOR_NAME", each List.First([VENDOR_NAME]), type text},
+        {"UOM", each List.First([UOM]), type text},
+        {"Fit", each
+            let
+                t = Table.Sort(_, {{"SCALE_QTY", Order.Ascending}}),
+                q = List.Buffer(t[SCALE_QTY]),
+                p = List.Buffer(t[PRICE_PER_UNIT_USD]),
+                n = List.Count(q),
+                x = List.Transform(q, Number.Ln),
+                y = List.Transform(p, Number.Ln),
+                Sx  = List.Sum(x),
+                Sy  = List.Sum(y),
+                Sxx = List.Sum(List.Transform(x, (v) => v * v)),
+                Syy = List.Sum(List.Transform(y, (v) => v * v)),
+                Sxy = List.Sum(List.Transform(List.Positions(x), (i) => x{i} * y{i})),
+                Denom = n * Sxx - Sx * Sx,
+                BFull = if n >= 2 and Denom <> 0
+                        then (n * Sxy - Sx * Sy) / Denom else null,
+                SSTot = Syy - Sy * Sy / n,
+                RSq = if BFull = null or SSTot = 0 then null
+                      else 1 - (SSTot - BFull * (Sxy - Sx * Sy / n)) / SSTot,
+                BLast = if n >= 2 and q{n - 1} <> q{n - 2}
+                        then (y{n - 1} - y{n - 2}) / (x{n - 1} - x{n - 2}) else null,
+                Flat = List.Max(p) = List.Min(p),
+                NonMono = List.Count(List.Select(List.Positions(p),
+                          (i) => i > 0 and p{i} > p{i - 1} + 0.000001)) > 0
+            in
+                [N_Tiers = n, B_Full = BFull, B_Last = BLast, R2 = RSq,
+                 MaxTierQty = q{n - 1}, MaxTierPrice_USD = p{n - 1},
+                 MinTierQty = q{0}, IsFlat = Flat, NonMonotonic = NonMono],
+            type record}
+    }),
+    Expanded = Table.ExpandRecordColumn(Grouped, "Fit",
+        {"N_Tiers", "B_Full", "B_Last", "R2", "MaxTierQty",
+         "MaxTierPrice_USD", "MinTierQty", "IsFlat", "NonMonotonic"}),
+    SetTypes = Table.TransformColumnTypes(Expanded, {
+        {"N_Tiers", Int64.Type}, {"B_Full", type number}, {"B_Last", type number},
+        {"R2", type number}, {"MaxTierQty", type number},
+        {"MaxTierPrice_USD", type number}, {"MinTierQty", type number},
+        {"IsFlat", type logical}, {"NonMonotonic", type logical}
+    })
+in
+    SetTypes
+```
+
+**ScalePrice_Tiers**
+
+```
+// ============================================================
+// Query name: ScalePrice_Tiers
+// Raw tier detail: one row per VENDOR_CODE + PART_NUMBER + SCALE_QTY
+// Used for plotting actual tier points on the negotiation curve
+// (same source as ScalePrice_Fit: ScalePrice_Base, no regression grouping)
+// ============================================================
+let
+    Source = Table.SelectColumns(
+        Table.AddColumn(
+            Table.RenameColumns(ScalePrice_Base, {{"SUPPLIER", "VENDOR_CODE"}, {"MATERIAL", "PART_NUMBER"}}),
+            "PRICE_PER_UNIT_USD",
+            each
+                let
+                    raw = if [COND_RATE] <> null and [COND_RATE] <> 0 then [COND_RATE] else [AMOUNT],
+                    fx  = if [COND_CURRENCY] = "USD" then 1 else [EXCHNG_RT]
+                in
+                    raw * fx / [PRICING_UNIT],
+            type nullable number),
+        {"VENDOR_CODE", "VENDOR_NAME", "PART_NUMBER", "UOM", "SCALE_QTY", "PRICE_PER_UNIT_USD"}),
+
+    TrimZeros = Table.TransformColumns(Source, {
+        {"VENDOR_CODE", each Text.TrimStart(Text.From(_), "0"), type text},
+        {"PART_NUMBER", each Text.TrimStart(Text.From(_), "0"), type text}
+    }),
+    Typed = Table.TransformColumnTypes(TrimZeros, {
+        {"SCALE_QTY", type number}, {"PRICE_PER_UNIT_USD", type number}
+    }),
+
+    Clean = Table.SelectRows(Typed, each
+        [SCALE_QTY] <> null and [SCALE_QTY] > 0 and
+        [PRICE_PER_UNIT_USD] <> null and [PRICE_PER_UNIT_USD] > 0),
+    Dedup = Table.Distinct(Clean, {"VENDOR_CODE", "PART_NUMBER", "SCALE_QTY"})
+in
+    Dedup
+```
+
+这三个查询里，取数之后的步骤都是原样保留的，只换了最前面取数的部分。
+
+## 第 5 步：Close & Apply，然后核对
+
+加载比以前慢几分钟是正常的。在 Table view 里看 `dim_ScalePrice`：
+
+- **总行数：** 应该等于第 1 步记下的 `LINE_ROWS`。
+- **测试料号：** `PART_NUMBER` 筛 120166134，应该是 16 行，三家的阶梯和上午一样。
+
+如果 `OpenPO` 这时报找不到 `TCURR_EXCHANGE_RATE`，那是另一张表的老问题，原因相同，我可以用同一份汇率文件帮你改。
+
+## 以后每周
+
+1. MEK3 按今天的步骤再导一次，日期填当天。
+2. 文件改名覆盖 `ScalePrice_SAP_Export.xlsx`。
+3. 刷新 Power BI。
+
+## 有三点和以前不一样
+
+- **供应商名称变短：** `VNDR` 表里只有 25 个字符的简称，例如 GURECKY MANUFACTURING SER。9 月的 607 个供应商里有 271 个会被截短，只影响显示。
+- **汇率来源：** 用 `FX_M_Rate.xlsx` 里最新月份的 M 汇率，口径和旧视图一样。PR 和 PO 那几张表的美元换算还在用旧表里的汇率，想统一的话我之后再改。
+- **检查做到哪一步：**
+  - 价格公式用 9 月缓存的 205,205 行逐行对过，零差异。
+  - 这次装不了微软官方的 M 解析器，语法是用我自己写的检查器查的。它能正确通过你现有的 18 个查询，也能抓出我故意写错的 8 种错误。
