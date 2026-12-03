@@ -1,6 +1,208 @@
-SELECT V.VNDR_NBR, LEN(V.VNDR_NBR) AS NBR_LEN, V.SRCH_STRNG_1 AS VENDOR_NAME
-FROM (SELECT CAST(value AS varchar(10)) COLLATE DATABASE_DEFAULT AS K
-      FROM STRING_SPLIT(N'1033703,0001033703,1277437,0001277437,1302149,0001302149', N',')) AS L
-JOIN DUN02_HESDATAMART01.dbo.VNDR AS V WITH (NOLOCK)
-  ON V.VNDR_NBR = L.K
-OPTION (HASH JOIN);
+// ============================================================
+// Query name: ScalePrice_Base        (Enable load = OFF)
+// Replaces the retired view [PowerBI].[STAGING].[V_ZCLS_PRICE_SCALES_REPORTING].
+//
+// Sources
+//   1. SAP export (MEK3 > PB00 > Condition Information > Display Records in ALV,
+//      plant 2750, column "Condition record no." added): which vendor + material
+//      owns which condition record. Snapshot: overwrite the same file after every export.
+//   2. SQL, QV_GENERAL KONP + KONM: live price, currency, pricing unit and scale lines.
+//   3. SQL, datamart VNDR: vendor name (25-character search name).
+//   4. FX_M_Rate.xlsx on SharePoint: latest monthly M rates to USD.
+//
+// Output has the old view's column names, so dim_ScalePrice,
+// ScalePrice_Fit and ScalePrice_Tiers keep their own logic.
+// ============================================================
+let
+    ExportPath = "C:\Users\H329097\OneDrive - Halliburton\Desktop\ScalePrice_SAP_Export.xlsx",
+    FxPath     = "https://halliburton.sharepoint.com/sites/TigerProcurement/Shared%20Documents/General/FX_M_Rate.xlsx",
+
+    // ---------- helpers ----------
+    Txt    = (v as any) as text => if v = null then "" else Text.Trim(Text.From(v)),
+    Up     = (v as any) as text => Text.Upper(Txt(v)),
+    Norm   = (v as any) as text => Text.Lower(Text.Select(Txt(v), {"a".."z", "A".."Z"})),
+    Digits = (v as any) as text => Text.Select(Txt(v), {"0".."9"}),
+    Num    = (v as any) as nullable number =>
+                 if v = null then null
+                 else if v is number then v
+                 else try Number.FromText(Txt(v), "en-US") otherwise null,
+    ToDate = (v as any) as nullable date =>
+                 if v = null then null
+                 else if v is date then v
+                 else if v is datetime then Date.From(v)
+                 else if v is number then Date.From(v)
+                 else try Date.FromText(Txt(v), "en-US") otherwise null,
+    IsAllDigits = (t as text) as logical => t <> "" and Text.Length(Text.Select(t, {"0".."9"})) = Text.Length(t),
+
+    // ---------- 1. SAP export: vendor + material -> condition record number ----------
+    Wb        = Excel.Workbook(File.Contents(ExportPath), null, true),
+    Sheet     = Table.SelectRows(Wb, each [Kind] = "Sheet"){0}[Data],
+    TopRows   = Table.ToRows(Table.FirstN(Sheet, 60)),
+    IsHeader  = (r as list) as logical =>
+                    let n = List.Transform(r, Norm)
+                    in  List.Contains(n, "material") and (List.Contains(n, "supplier") or List.Contains(n, "vendor")),
+    HeaderPos = List.PositionOf(List.Transform(TopRows, IsHeader), true),
+    HeaderRow = if HeaderPos < 0
+                then error Error.Record("ScalePrice_Base", "Header row with Supplier and Material not found in " & ExportPath)
+                else List.Transform(TopRows{HeaderPos}, Norm),
+    ColNames  = Table.ColumnNames(Sheet),
+    FindCol   = (test as function) as nullable text =>
+                    let p = List.PositionOf(List.Transform(HeaderRow, test), true)
+                    in  if p < 0 then null else ColNames{p},
+    NeedCol   = (test as function, label as text) as text =>
+                    let c = FindCol(test)
+                    in  if c = null
+                        then error Error.Record("ScalePrice_Base", "Column not found in the SAP export: " & label)
+                        else c,
+    cSupplier = NeedCol(each _ = "supplier" or _ = "vendor", "Supplier"),
+    cMaterial = NeedCol(each _ = "material", "Material"),
+    cKnumh    = NeedCol(each Text.Contains(_, "cond") and Text.Contains(_, "rec") and Text.EndsWith(_, "no"), "Condition record no."),
+    cValidTo  = NeedCol(each _ = "validto", "Valid To"),
+    cScBas    = FindCol(each _ = "scbas" or _ = "scalebasis"),
+    cPOrg     = FindCol(each _ = "porg"),
+    cCat      = FindCol(each _ = "cat"),
+
+    Body      = Table.Skip(Sheet, HeaderPos + 1),
+    Bridge0   = Table.FromRecords(
+                    Table.TransformRows(Body, (r) => [
+                        SUPPLIER = Txt(Record.Field(r, cSupplier)),
+                        MATERIAL = Txt(Record.Field(r, cMaterial)),
+                        KNUMH    = let d = Digits(Record.Field(r, cKnumh)) in if d = "" then "" else Text.PadStart(d, 10, "0"),
+                        VALID_TO = ToDate(Record.Field(r, cValidTo)),
+                        SCBAS    = if cScBas = null then "C" else Up(Record.Field(r, cScBas)),
+                        PORG     = if cPOrg = null then "" else Up(Record.Field(r, cPOrg)),
+                        CAT      = if cCat = null then "" else Up(Record.Field(r, cCat))
+                    ]),
+                    type table [SUPPLIER = text, MATERIAL = text, KNUMH = text, VALID_TO = nullable date,
+                                SCBAS = text, PORG = text, CAT = text]),
+    Today     = Date.From(DateTime.LocalNow()),
+    // Same scope as the old view: numeric vendors (no P plants), records with quantity scales, still valid.
+    Bridge1   = Table.SelectRows(Bridge0, each
+                    [KNUMH] <> "" and IsAllDigits([SUPPLIER]) and [MATERIAL] <> ""
+                    and [SCBAS] = "C" and [VALID_TO] <> null and [VALID_TO] >= Today),
+    Bridge2   = Table.AddColumn(Bridge1, "PORG_RANK", each if [PORG] = "AP01" then 0 else 1, Int64.Type),
+    Bridge    = Table.Buffer(Table.Distinct(Bridge2, {"KNUMH"})),
+    Keys      = List.Sort(Bridge[KNUMH]),
+    // The datamart stores vendor numbers zero-padded (0001033703), so both forms are sent.
+    VendorIds = List.Distinct(List.Transform(Bridge[SUPPLIER], each Text.TrimStart(_, "0"))),
+    Vendors   = List.Sort(List.Distinct(VendorIds & List.Transform(VendorIds, each Text.PadStart(_, 10, "0")))),
+    Checked   = if List.IsEmpty(Keys)
+                then error Error.Record("ScalePrice_Base", "No usable rows in the SAP export. Check plant 2750, the Condition record no. column and the file path: " & ExportPath)
+                else Keys,
+
+    // ---------- 2. SQL: the list goes to the server as one text, STRING_SPLIT turns it back into rows ----------
+    // First try: list as a query parameter (query text never changes, so it is approved once).
+    // Fallback: same query with the list written into the text.
+    RunListQuery = (sqlHead as text, sqlTail as text, items as list) as table =>
+        let
+            ListText = Text.Combine(items, ","),
+            Attempt  = try Table.Buffer(Value.NativeQuery(
+                           Sql.Database("SCGREPORTING", "PowerBI"),
+                           sqlHead & "@keys" & sqlTail,
+                           [keys = ListText])),
+            Result   = if Attempt[HasError]
+                       then Table.Buffer(Sql.Database("SCGREPORTING", "PowerBI",
+                                [Query = sqlHead & "CAST(N'" & ListText & "' AS nvarchar(max))" & sqlTail]))
+                       else Attempt[Value]
+        in
+            Result,
+
+    LinesRaw  = RunListQuery(
+        "SELECT P.KNUMH_COND_REC_NUM AS KNUMH,
+                P.KBETR_RATE_PERCENT AS AMOUNT,
+                P.KONWA_RATE_UNIT AS COND_CURRENCY,
+                P.KPEIN_CONDITION_PRICING_UNIT AS PRICING_UNIT,
+                P.KMEIN_CONDITION_UNIT AS UOM,
+                M.KSTBM_SCALE_QNT AS SCALE_QTY,
+                M.KBETR_COND_RATE AS COND_RATE
+         FROM (SELECT CAST(value AS nvarchar(10)) COLLATE DATABASE_DEFAULT AS K
+               FROM STRING_SPLIT(",
+        ", N',')) AS L
+         JOIN QV_GENERAL.dbo.KONP_CONDITIONS_ITEM AS P WITH (NOLOCK)
+           ON P.KNUMH_COND_REC_NUM = L.K
+         JOIN QV_GENERAL.dbo.KONM_QNT_SCALE AS M WITH (NOLOCK)
+           ON M.KNUMH_COND_REC_NUM = P.KNUMH_COND_REC_NUM
+          AND M.KOPOS_SEQ_NUM_OF_COND = P.KOPOS_SEQ_NUM_OF_COND
+         WHERE P.KSCHL_CONDITION_TYPE = N'PB00'
+         OPTION (HASH JOIN)",
+        Checked),
+    Lines     = Table.TransformColumns(
+                    Table.SelectColumns(LinesRaw, {"KNUMH", "AMOUNT", "COND_CURRENCY", "PRICING_UNIT", "UOM", "SCALE_QTY", "COND_RATE"}),
+                    {
+                        {"KNUMH", each Text.PadStart(Digits(_), 10, "0"), type text},
+                        {"AMOUNT", Num, type nullable number},
+                        {"COND_CURRENCY", Up, type text},
+                        {"PRICING_UNIT", Num, type nullable number},
+                        {"UOM", Txt, type text},
+                        {"SCALE_QTY", Num, type nullable number},
+                        {"COND_RATE", Num, type nullable number}
+                    }),
+
+    VendorRaw = RunListQuery(
+        "SELECT V.VNDR_NBR, V.SRCH_STRNG_1 AS VENDOR_NAME
+         FROM (SELECT CAST(value AS varchar(10)) COLLATE DATABASE_DEFAULT AS K
+               FROM STRING_SPLIT(",
+        ", N',')) AS L
+         JOIN DUN02_HESDATAMART01.dbo.VNDR AS V WITH (NOLOCK)
+           ON V.VNDR_NBR = L.K
+         OPTION (HASH JOIN)",
+        Vendors),
+    VendorTbl = Table.Distinct(
+                    Table.TransformColumns(
+                        Table.SelectColumns(VendorRaw, {"VNDR_NBR", "VENDOR_NAME"}),
+                        {
+                            {"VNDR_NBR", each Text.TrimStart(Txt(_), "0"), type text},
+                            {"VENDOR_NAME", each let t = Txt(_) in if t = "" then null else t, type nullable text}
+                        }),
+                    {"VNDR_NBR"}),
+
+    // ---------- 3. FX: latest M rate to USD per currency (rate is quoted per FFACT units, e.g. 100 JPY) ----------
+    FxSheet   = Table.PromoteHeaders(
+                    Table.SelectRows(Excel.Workbook(Web.Contents(FxPath), null, true), each [Kind] = "Sheet"){0}[Data],
+                    [PromoteAllScalars = true]),
+    FxPicked  = Table.RenameColumns(
+                    Table.SelectColumns(FxSheet, {"Exchange Rate Type", "From currency", "To-currency", "Valid from", "SAP Rate (A=B X C)", "Translation Ratio (B)"}),
+                    {{"Exchange Rate Type", "KURST"}, {"From currency", "FCURR"}, {"To-currency", "TCURR"},
+                     {"Valid from", "VALID_FROM"}, {"SAP Rate (A=B X C)", "UKURS"}, {"Translation Ratio (B)", "FFACT"}}),
+    FxTyped   = Table.TransformColumns(FxPicked, {
+                    {"KURST", Up, type text}, {"FCURR", Up, type text}, {"TCURR", Up, type text},
+                    {"VALID_FROM", ToDate, type nullable date},
+                    {"UKURS", Num, type nullable number}, {"FFACT", Num, type nullable number}}),
+    FxM       = Table.SelectRows(FxTyped, each
+                    [KURST] = "M" and [TCURR] = "USD" and [FCURR] <> "" and [VALID_FROM] <> null
+                    and [UKURS] <> null and [FFACT] <> null and [FFACT] <> 0),
+    FxDate    = if Table.IsEmpty(FxM)
+                then error Error.Record("ScalePrice_Base", "No M rates to USD found in " & FxPath)
+                else List.Max(FxM[VALID_FROM]),
+    FxLatest  = Table.Distinct(Table.SelectRows(FxM, each [VALID_FROM] = FxDate), {"FCURR"}),
+    // USD is left out on purpose: the old view kept EXCHNG_RT empty for USD rows.
+    FxRates   = Table.SelectColumns(
+                    Table.AddColumn(Table.SelectRows(FxLatest, each [FCURR] <> "USD"),
+                        "EXCHNG_RT", each [UKURS] / [FFACT], type number),
+                    {"FCURR", "EXCHNG_RT"}),
+
+    // ---------- 4. put it together ----------
+    Joined    = Table.Join(Lines, "KNUMH", Table.RenameColumns(Bridge, {{"KNUMH", "KNUMH_B"}}), "KNUMH_B", JoinKind.Inner),
+    WithCode  = Table.AddColumn(Joined, "VNDR_KEY", each Text.TrimStart([SUPPLIER], "0"), type text),
+    WithName  = Table.ExpandTableColumn(
+                    Table.NestedJoin(WithCode, {"VNDR_KEY"}, VendorTbl, {"VNDR_NBR"}, "_v", JoinKind.LeftOuter),
+                    "_v", {"VENDOR_NAME"}),
+    WithFx    = Table.ExpandTableColumn(
+                    Table.NestedJoin(WithName, {"COND_CURRENCY"}, FxRates, {"FCURR"}, "_fx", JoinKind.LeftOuter),
+                    "_fx", {"EXCHNG_RT"}),
+    WithValid = Table.TransformColumns(WithFx, {{"VALID_TO", each DateTime.From(_), type nullable datetime}}),
+    Filtered  = Table.SelectRows(WithValid, each [PRICING_UNIT] <> null and [PRICING_UNIT] <> 0),
+    Sorted    = Table.Sort(Filtered, {
+                    {"SUPPLIER", Order.Ascending}, {"MATERIAL", Order.Ascending}, {"PORG_RANK", Order.Ascending},
+                    {"PORG", Order.Ascending}, {"CAT", Order.Ascending}, {"KNUMH", Order.Ascending}, {"SCALE_QTY", Order.Ascending}}),
+    Picked    = Table.SelectColumns(Sorted, {
+                    "SUPPLIER", "VENDOR_NAME", "MATERIAL", "PRICING_UNIT", "SCALE_QTY", "UOM",
+                    "COND_RATE", "AMOUNT", "COND_CURRENCY", "EXCHNG_RT", "VALID_TO"}),
+    Typed     = Table.TransformColumnTypes(Picked, {
+                    {"SUPPLIER", type text}, {"VENDOR_NAME", type text}, {"MATERIAL", type text},
+                    {"PRICING_UNIT", type number}, {"SCALE_QTY", type number}, {"UOM", type text},
+                    {"COND_RATE", type number}, {"AMOUNT", type number}, {"COND_CURRENCY", type text},
+                    {"EXCHNG_RT", type number}, {"VALID_TO", type datetime}}),
+    Result    = Table.Buffer(Typed)
+in
+    Result
