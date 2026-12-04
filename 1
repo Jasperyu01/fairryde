@@ -1,18 +1,57 @@
-改好的“说人话”英文稿（语速适中约 1 分半）
-开场：接上页，定调（约 10 秒）
-"So let me show how a colleague actually use the tool? We’ve put the tool in our team’s shared folder on Teams, and there is only one released version for now, so everyone’s using the exact same thing."
-（承上启下，顺带把原稿里略显生硬的“发布后没更新过”自然融进去了。）
-左栏：Two steps — 强调“零门槛”（约 15 秒）
-"For the user, it’s really just two steps. Download the zip from Teams, unzip it to your own folder, and double-click the .exe to launch it. That’s it—no installation, no setup, and no code to touch."
-（把 Tiger Material Setup.exe 简化成 the .exe，听众看着屏幕就知道名字，念全称反而拗口。）
-中栏：Four items — 一笔带过，别念说明书（约 25 秒）
-"Inside the folder, there are only four things. You have the app itself, with all our scripts already packed inside. The _internal folder just holds the background files it needs to run—open-source libraries, the UI, and the QA33 history—so users can just ignore it. And the last two are a quick how-to guide and a blank Excel template."
-（加一句 users can just ignore it，听众立刻明白为什么这四个东西里它排第二但不需要操心。）
-右栏：Control — 全页重点，强调“合规与防呆”（约 25 秒）
-"The key part is on the right: users can run it, not change it. They still control the inputs—the workbook, the rows, which steps to run, and rehearsal versus real run. What they can't do is open or edit the scripts, or turn off the checks before saving. And importantly, it doesn’t give anyone extra SAP access—it only does what their own SAP role already allows."
-（讲到 can't 时稍微加重语气，重点落在“不绕过校验”和“不越权”这两个老板最关心的安全点上。）
-收尾：Version control — 自然补一句（约 15 秒）
-"Quick note on version control: I’m the only one who builds and releases updates. Whenever a new version is ready, I simply replace the old zip in Teams, so there’s always just one live file. Every release has a version number and a change log, so we can always trace which version did what."
-（PPT 上没写这栏，用 Quick note on version control 自然引出，不会显得突兀。）
- 
-
+;WITH base AS (
+    SELECT
+        po.PO_NBR,
+        poi.PO_ITM_NBR,
+        CONVERT(char(7), po.PO_DT, 126)                    AS PO_MONTH,
+        YEAR(po.PO_DT) * 10 + DATEPART(QUARTER, po.PO_DT)  AS QTR_KEY,
+        po.CRNCY_CD,
+        CAST(po.EXCHNG_RT AS float)                        AS EXCHNG_RT,
+        CAST(poi.PO_VAL AS float)                          AS PO_VAL,
+        CASE
+            WHEN po.CREAT_BY_NM = 'DATA_CNV' THEN 'S4_CONVERTED'
+            WHEN po.PO_NBR LIKE '454%' OR po.CREAT_DT >= '2026-10-08' THEN 'S4_NEW'
+            ELSE 'ECC'
+        END                                                AS GEN,
+        CASE WHEN NULLIF(LTRIM(RTRIM(poi.DEL_CD)), '') IS NULL THEN 0 ELSE 1 END AS IS_DELETED,
+        ROW_NUMBER() OVER (PARTITION BY po.PO_NBR, poi.PO_ITM_NBR ORDER BY poi.OID DESC) AS RN
+    FROM [DUN02_HESDATAMART01].[dbo].[PRCH_ORDR] AS po WITH (NOLOCK)
+    INNER JOIN [DUN02_HESDATAMART01].[dbo].[PRCH_ORDR_ITM] AS poi WITH (NOLOCK)
+        ON po.OID = poi.PO_OID
+    WHERE po.CO_CD = '8093'
+      AND po.PO_CATG_CD = 'F'
+      AND poi.STRG_LOCN_CD IN ('S2FA', 'SGP2')
+      AND po.PO_DT >= '2026-01-01'
+),
+fx AS (   -- median USD to SGD rate per quarter, same logic as the AllPO query in the pbix
+    SELECT QTR_KEY, AVG(EXCHNG_RT) AS USD_TO_SGD
+    FROM (
+        SELECT QTR_KEY, EXCHNG_RT,
+               ROW_NUMBER() OVER (PARTITION BY QTR_KEY ORDER BY EXCHNG_RT) AS SEQ,
+               COUNT(*)     OVER (PARTITION BY QTR_KEY)                    AS CNT
+        FROM base
+        WHERE RN = 1 AND CRNCY_CD = 'USD'
+    ) AS r
+    WHERE SEQ IN ((CNT + 1) / 2, (CNT + 2) / 2)
+    GROUP BY QTR_KEY
+),
+calc AS (
+    SELECT
+        b.PO_NBR, b.PO_MONTH, b.GEN, b.IS_DELETED,
+        CASE WHEN b.CRNCY_CD = 'USD' THEN b.PO_VAL
+             ELSE b.PO_VAL * b.EXCHNG_RT / fx.USD_TO_SGD END AS VAL_USD
+    FROM base AS b
+    LEFT JOIN fx ON fx.QTR_KEY = b.QTR_KEY
+    WHERE b.RN = 1
+)
+SELECT
+    CASE WHEN GROUPING(PO_MONTH) = 1 THEN 'TOTAL' ELSE PO_MONTH END AS PO_Month,
+    CAST(SUM(CASE WHEN GEN = 'ECC'           THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS ECC_Original_M,
+    CAST(SUM(CASE WHEN GEN = 'S4_NEW'        THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS S4_New_M,
+    CAST(SUM(CASE WHEN GEN <> 'S4_CONVERTED' THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS Clean_Total_M,
+    CAST(SUM(CASE WHEN GEN <> 'S4_CONVERTED' AND IS_DELETED = 0 THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS Clean_Excl_Deleted_M,
+    CAST(SUM(CASE WHEN GEN = 'S4_CONVERTED'  THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS S4_Converted_Dup_M,
+    CAST(SUM(VAL_USD) / 1000000.0 AS decimal(12,1))                                                 AS Raw_Total_M,
+    COUNT(DISTINCT CASE WHEN GEN <> 'S4_CONVERTED' THEN PO_NBR END)                                 AS Clean_PO_Count
+FROM calc
+GROUP BY ROLLUP (PO_MONTH)
+ORDER BY GROUPING(PO_MONTH), PO_MONTH;
