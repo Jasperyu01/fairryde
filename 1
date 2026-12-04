@@ -1,25 +1,57 @@
+;WITH base AS (
+    SELECT
+        po.PO_NBR,
+        poi.PO_ITM_NBR,
+        CONVERT(char(7), po.PO_DT, 126)                    AS PO_MONTH,
+        YEAR(po.PO_DT) * 10 + DATEPART(QUARTER, po.PO_DT)  AS QTR_KEY,
+        po.CRNCY_CD,
+        CAST(po.EXCHNG_RT AS float)                        AS EXCHNG_RT,
+        CAST(poi.PO_VAL AS float)                          AS PO_VAL,
+        CASE
+            WHEN po.CREAT_BY_NM = 'DATA_CNV' THEN 'S4_CONVERTED'
+            WHEN po.PO_NBR LIKE '454%' OR po.CREAT_DT >= '2026-10-08' THEN 'S4_NEW'
+            ELSE 'ECC'
+        END                                                AS GEN,
+        CASE WHEN NULLIF(LTRIM(RTRIM(poi.DEL_CD)), '') IS NULL THEN 0 ELSE 1 END AS IS_DELETED,
+        ROW_NUMBER() OVER (PARTITION BY po.PO_NBR, poi.PO_ITM_NBR ORDER BY poi.OID DESC) AS RN
+    FROM [DUN02_HESDATAMART01].[dbo].[PRCH_ORDR] AS po WITH (NOLOCK)
+    INNER JOIN [DUN02_HESDATAMART01].[dbo].[PRCH_ORDR_ITM] AS poi WITH (NOLOCK)
+        ON po.OID = poi.PO_OID
+    WHERE po.CO_CD = '8093'
+      AND po.PO_CATG_CD = 'F'
+      AND poi.STRG_LOCN_CD IN ('S2FA', 'SGP2')
+      AND po.PO_DT >= '2026-01-01'
+),
+fx AS (   -- median USD to SGD rate per quarter, same logic as the AllPO query in the pbix
+    SELECT QTR_KEY, AVG(EXCHNG_RT) AS USD_TO_SGD
+    FROM (
+        SELECT QTR_KEY, EXCHNG_RT,
+               ROW_NUMBER() OVER (PARTITION BY QTR_KEY ORDER BY EXCHNG_RT) AS SEQ,
+               COUNT(*)     OVER (PARTITION BY QTR_KEY)                    AS CNT
+        FROM base
+        WHERE RN = 1 AND CRNCY_CD = 'USD'
+    ) AS r
+    WHERE SEQ IN ((CNT + 1) / 2, (CNT + 2) / 2)
+    GROUP BY QTR_KEY
+),
+calc AS (
+    SELECT
+        b.PO_NBR, b.PO_MONTH, b.GEN, b.IS_DELETED,
+        CASE WHEN b.CRNCY_CD = 'USD' THEN b.PO_VAL
+             ELSE b.PO_VAL * b.EXCHNG_RT / fx.USD_TO_SGD END AS VAL_USD
+    FROM base AS b
+    LEFT JOIN fx ON fx.QTR_KEY = b.QTR_KEY
+    WHERE b.RN = 1
+)
 SELECT
-    CASE WHEN po.CREAT_BY_NM = 'DATA_CNV' THEN '2 S4 converted (duplicate)'
-         WHEN po.PO_NBR LIKE '454%' OR po.CREAT_DT >= '2026-10-08' THEN '3 S4 new'
-         ELSE '1 ECC original' END   AS PO_Gen,
-    COUNT(DISTINCT po.PO_NBR)        AS PO_Count,
-    COUNT(*)                         AS Line_Count,
-    MIN(po.PO_NBR)                   AS Min_PO,
-    MAX(po.PO_NBR)                   AS Max_PO,
-    MIN(po.PO_DT)                    AS Min_PO_Date,
-    MAX(po.PO_DT)                    AS Max_PO_Date,
-    MIN(po.CREAT_DT)                 AS Min_Create_Date,
-    MAX(po.CREAT_DT)                 AS Max_Create_Date,
-    COUNT(DISTINCT po.CREAT_BY_NM)   AS Creator_Count
-FROM [DUN02_HESDATAMART01].[dbo].[PRCH_ORDR] AS po WITH (NOLOCK)
-INNER JOIN [DUN02_HESDATAMART01].[dbo].[PRCH_ORDR_ITM] AS poi WITH (NOLOCK)
-    ON po.OID = poi.PO_OID
-WHERE po.CO_CD = '8093'
-  AND po.PO_CATG_CD = 'F'
-  AND poi.STRG_LOCN_CD IN ('S2FA', 'SGP2')
-  AND po.PO_DT >= '2026-01-01'
-GROUP BY
-    CASE WHEN po.CREAT_BY_NM = 'DATA_CNV' THEN '2 S4 converted (duplicate)'
-         WHEN po.PO_NBR LIKE '454%' OR po.CREAT_DT >= '2026-10-08' THEN '3 S4 new'
-         ELSE '1 ECC original' END
-ORDER BY 1;
+    CASE WHEN GROUPING(PO_MONTH) = 1 THEN 'TOTAL' ELSE PO_MONTH END AS PO_Month,
+    CAST(SUM(CASE WHEN GEN = 'ECC'           THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS ECC_Original_M,
+    CAST(SUM(CASE WHEN GEN = 'S4_NEW'        THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS S4_New_M,
+    CAST(SUM(CASE WHEN GEN <> 'S4_CONVERTED' THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS Clean_Total_M,
+    CAST(SUM(CASE WHEN GEN <> 'S4_CONVERTED' AND IS_DELETED = 0 THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS Clean_Excl_Deleted_M,
+    CAST(SUM(CASE WHEN GEN = 'S4_CONVERTED'  THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS S4_Converted_Dup_M,
+    CAST(SUM(VAL_USD) / 1000000.0 AS decimal(12,1))                                                 AS Raw_Total_M,
+    COUNT(DISTINCT CASE WHEN GEN <> 'S4_CONVERTED' THEN PO_NBR END)                                 AS Clean_PO_Count
+FROM calc
+GROUP BY ROLLUP (PO_MONTH)
+ORDER BY GROUPING(PO_MONTH), PO_MONTH;
