@@ -1,47 +1,18 @@
-// ============================================================
-// Query name: Scale_Price
-// Active scale prices, plant 2750. Same 13 columns as before.
-// Source is now ScalePrice_Base (SAP export + SQL KONP/KONM), the same
-// query as in the Tiger $mart Buying Dashboard. It replaces the
-// Scale Price.xlsx snapshot taken on 10 Nov 2026.
-// ============================================================
-let
-    Base = ScalePrice_Base,
-    // Same rules as the old SQL: scale price if there is one, otherwise the base amount;
-    // non-USD prices are multiplied by EXCHNG_RT.
-    Priced = Table.AddColumn(Base, "_p", each
-        let
-            raw  = if [COND_RATE] <> null and [COND_RATE] <> 0 then [COND_RATE] else [AMOUNT],
-            unit = raw / [PRICING_UNIT],
-            fx   = if [COND_CURRENCY] = "USD" then 1 else [EXCHNG_RT]
-        in
-            [PRICE_PER_PRICING_UNIT = raw, PRICE_PER_UNIT = unit,
-             PRICE_PER_PRICING_UNIT_USD = raw * fx, PRICE_PER_UNIT_USD = unit * fx]),
-    Expanded = Table.ExpandRecordColumn(Priced, "_p",
-        {"PRICE_PER_PRICING_UNIT", "PRICE_PER_UNIT", "PRICE_PER_PRICING_UNIT_USD", "PRICE_PER_UNIT_USD"}),
-    Renamed = Table.RenameColumns(Expanded, {{"SUPPLIER", "VENDOR_CODE"}}),
-    WithPart = Table.AddColumn(Renamed, "PART_NUMBER", each Text.TrimStart([MATERIAL], "0"), type text),
-    Source = Table.SelectColumns(WithPart, {
-        "VENDOR_CODE", "VENDOR_NAME", "PART_NUMBER", "PRICING_UNIT", "SCALE_QTY", "UOM",
-        "PRICE_PER_PRICING_UNIT", "PRICE_PER_UNIT", "PRICE_PER_PRICING_UNIT_USD", "PRICE_PER_UNIT_USD",
-        "COND_CURRENCY", "EXCHNG_RT", "VALID_TO"}),
-    Typed = Table.TransformColumnTypes(Source, {
-        {"VENDOR_CODE",                 type text},
-        {"VENDOR_NAME",                 type text},
-        {"PART_NUMBER",                 type text},
-        {"PRICING_UNIT",                type number},
-        {"SCALE_QTY",                   type number},
-        {"UOM",                         type text},
-        {"PRICE_PER_PRICING_UNIT",      type number},
-        {"PRICE_PER_UNIT",              type number},
-        {"PRICE_PER_PRICING_UNIT_USD",  type number},
-        {"PRICE_PER_UNIT_USD",          type number},
-        {"COND_CURRENCY",               type text},
-        {"EXCHNG_RT",                   type number},
-        {"VALID_TO",                    type datetime}
-    }),
-    #"Trimmed Vendor" = Table.TransformColumns(Typed, {
-        {"VENDOR_CODE", each Text.TrimStart(_, "0"), type text}
-    })
-in
-    #"Trimmed Vendor"
+改好的“说人话”英文稿（语速适中约 1 分半）
+开场：接上页，定调（约 10 秒）
+"So let me show how a colleague actually use the tool? We’ve put the tool in our team’s shared folder on Teams, and there is only one released version for now, so everyone’s using the exact same thing."
+（承上启下，顺带把原稿里略显生硬的“发布后没更新过”自然融进去了。）
+左栏：Two steps — 强调“零门槛”（约 15 秒）
+"For the user, it’s really just two steps. Download the zip from Teams, unzip it to your own folder, and double-click the .exe to launch it. That’s it—no installation, no setup, and no code to touch."
+（把 Tiger Material Setup.exe 简化成 the .exe，听众看着屏幕就知道名字，念全称反而拗口。）
+中栏：Four items — 一笔带过，别念说明书（约 25 秒）
+"Inside the folder, there are only four things. You have the app itself, with all our scripts already packed inside. The _internal folder just holds the background files it needs to run—open-source libraries, the UI, and the QA33 history—so users can just ignore it. And the last two are a quick how-to guide and a blank Excel template."
+（加一句 users can just ignore it，听众立刻明白为什么这四个东西里它排第二但不需要操心。）
+右栏：Control — 全页重点，强调“合规与防呆”（约 25 秒）
+"The key part is on the right: users can run it, not change it. They still control the inputs—the workbook, the rows, which steps to run, and rehearsal versus real run. What they can't do is open or edit the scripts, or turn off the checks before saving. And importantly, it doesn’t give anyone extra SAP access—it only does what their own SAP role already allows."
+（讲到 can't 时稍微加重语气，重点落在“不绕过校验”和“不越权”这两个老板最关心的安全点上。）
+收尾：Version control — 自然补一句（约 15 秒）
+"Quick note on version control: I’m the only one who builds and releases updates. Whenever a new version is ready, I simply replace the old zip in Teams, so there’s always just one live file. Every release has a version number and a change log, so we can always trace which version did what."
+（PPT 上没写这栏，用 Quick note on version control 自然引出，不会显得突兀。）
+ 
+
