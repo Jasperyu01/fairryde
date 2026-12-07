@@ -1,57 +1,68 @@
-;WITH base AS (
-    SELECT
-        po.PO_NBR,
-        poi.PO_ITM_NBR,
-        CONVERT(char(7), po.PO_DT, 126)                    AS PO_MONTH,
-        YEAR(po.PO_DT) * 10 + DATEPART(QUARTER, po.PO_DT)  AS QTR_KEY,
-        po.CRNCY_CD,
-        CAST(po.EXCHNG_RT AS float)                        AS EXCHNG_RT,
-        CAST(poi.PO_VAL AS float)                          AS PO_VAL,
-        CASE
-            WHEN po.CREAT_BY_NM = 'DATA_CNV' THEN 'S4_CONVERTED'
-            WHEN po.PO_NBR LIKE '454%' OR po.CREAT_DT >= '2026-10-08' THEN 'S4_NEW'
-            ELSE 'ECC'
-        END                                                AS GEN,
-        CASE WHEN NULLIF(LTRIM(RTRIM(poi.DEL_CD)), '') IS NULL THEN 0 ELSE 1 END AS IS_DELETED,
-        ROW_NUMBER() OVER (PARTITION BY po.PO_NBR, poi.PO_ITM_NBR ORDER BY poi.OID DESC) AS RN
-    FROM [DUN02_HESDATAMART01].[dbo].[PRCH_ORDR] AS po WITH (NOLOCK)
-    INNER JOIN [DUN02_HESDATAMART01].[dbo].[PRCH_ORDR_ITM] AS poi WITH (NOLOCK)
-        ON po.OID = poi.PO_OID
-    WHERE po.CO_CD = '8093'
-      AND po.PO_CATG_CD = 'F'
-      AND poi.STRG_LOCN_CD IN ('S2FA', 'SGP2')
-      AND po.PO_DT >= '2026-01-01'
-),
-fx AS (   -- median USD to SGD rate per quarter, same logic as the AllPO query in the pbix
-    SELECT QTR_KEY, AVG(EXCHNG_RT) AS USD_TO_SGD
-    FROM (
-        SELECT QTR_KEY, EXCHNG_RT,
-               ROW_NUMBER() OVER (PARTITION BY QTR_KEY ORDER BY EXCHNG_RT) AS SEQ,
-               COUNT(*)     OVER (PARTITION BY QTR_KEY)                    AS CNT
-        FROM base
-        WHERE RN = 1 AND CRNCY_CD = 'USD'
-    ) AS r
-    WHERE SEQ IN ((CNT + 1) / 2, (CNT + 2) / 2)
-    GROUP BY QTR_KEY
-),
-calc AS (
-    SELECT
-        b.PO_NBR, b.PO_MONTH, b.GEN, b.IS_DELETED,
-        CASE WHEN b.CRNCY_CD = 'USD' THEN b.PO_VAL
-             ELSE b.PO_VAL * b.EXCHNG_RT / fx.USD_TO_SGD END AS VAL_USD
-    FROM base AS b
-    LEFT JOIN fx ON fx.QTR_KEY = b.QTR_KEY
-    WHERE b.RN = 1
+先把这个 pbix 拆开，看清楚 PPV_Details 的结构和 Monthly Summary 那两张 card 现在是怎么算的，再动手改。
+
+不用动 Power Query，也不用改任何现有 measure。在 PPV_Details 上加两个 measure，再把 Monthly Summary 左右两个面板里的 PPV 卡和 Rebates 卡（共 4 张）换过去就行。底部合计卡不用动：它本来就含这两行 rebate，只是之前算在 PPV 里。
+
+## 第 1 步：加 measure
+
+在 DAX query view 里粘贴并 Run，数字对了再点 Update model（和上次加 `@PPV Calc` 那批一样）。格式会自动是 $。
+
+```dax
+DEFINE
+    MEASURE PPV_Details[@PPV Rebates] =
+        CALCULATE (
+            SUM ( PPV_Details[Calc PPV] ),
+            KEEPFILTERS ( LEFT ( PPV_Details[Last Ref Doc], 1 ) = "3" )
+        )
+    MEASURE PPV_Details[@PPV Calc excl Rebates] =
+        [@PPV Calc] - [@PPV Rebates]
+
+EVALUATE
+SUMMARIZECOLUMNS (
+    PPV_Details[Year],
+    PPV_Details[Month],
+    "PPV now", [@PPV Calc],
+    "Rebates", [@PPV Rebates],
+    "PPV excl Rebates", [@PPV Calc excl Rebates]
 )
-SELECT
-    CASE WHEN GROUPING(PO_MONTH) = 1 THEN 'TOTAL' ELSE PO_MONTH END AS PO_Month,
-    CAST(SUM(CASE WHEN GEN = 'ECC'           THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS ECC_Original_M,
-    CAST(SUM(CASE WHEN GEN = 'S4_NEW'        THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS S4_New_M,
-    CAST(SUM(CASE WHEN GEN <> 'S4_CONVERTED' THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS Clean_Total_M,
-    CAST(SUM(CASE WHEN GEN <> 'S4_CONVERTED' AND IS_DELETED = 0 THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS Clean_Excl_Deleted_M,
-    CAST(SUM(CASE WHEN GEN = 'S4_CONVERTED'  THEN VAL_USD ELSE 0 END) / 1000000.0 AS decimal(12,1)) AS S4_Converted_Dup_M,
-    CAST(SUM(VAL_USD) / 1000000.0 AS decimal(12,1))                                                 AS Raw_Total_M,
-    COUNT(DISTINCT CASE WHEN GEN <> 'S4_CONVERTED' THEN PO_NBR END)                                 AS Clean_PO_Count
-FROM calc
-GROUP BY ROLLUP (PO_MONTH)
-ORDER BY GROUPING(PO_MONTH), PO_MONTH;
+ORDER BY PPV_Details[Year], PPV_Details[Month]
+
+EVALUATE
+SELECTCOLUMNS (
+    FILTER ( PPV_Details, LEFT ( PPV_Details[Last Ref Doc], 1 ) = "3" ),
+    "Year", PPV_Details[Year],
+    "Month", PPV_Details[Month],
+    "Last Ref Doc", PPV_Details[Last Ref Doc],
+    "Item Text", PPV_Details[Item Text],
+    "Calc PPV", PPV_Details[Calc PPV]
+)
+```
+
+按你发来的这份 pbix 里的数据，Result 1 应该是（12 月会多一行）：
+
+| Year | Month | PPV now | Rebates | PPV excl Rebates |
+|---|---|---|---|---|
+| 2026 | 9 | 211,167.84 | 空 | 211,167.84 |
+| 2026 | 10 | 213,141.93 | 空 | 213,141.93 |
+| 2026 | 11 | 651,231.18 | 164,564.41 | 486,666.77 |
+
+Result 2 应该只有两行：3100000005（CN FOR REBATE-SEP26，7,366.02）和 3100000632（KC 42，157,198.39）。合计 164,564.41，和 Estimation 页 11 月的 Rebate 164,698.39 只差 133.98，说明 3 开头确实就是 rebates。
+
+## 第 2 步：换卡片
+
+左边 Incoming (~75% OTD) 和右边 Incoming (100% OTD) 两个面板各做一遍：
+
+1. **Rebates 空卡**：Fields 里的 Sum of Value 换成 `@PPV Rebates`。
+2. **GR Completed 下面的 PPV 卡**：字段换成 `@PPV Calc excl Rebates`，双击字段名改回 PPV。
+3. **同一张 PPV 卡的底色**：Format > General > Effects > Background 的 fx，把依据字段从 Sum of #Actual PPV 改成 `@PPV Calc excl Rebates`。不改的话底色还是按含 rebate 的数判断正负。
+
+改完选 2026 年 11 月，应该看到 PPV $486.67K、Rebates $164.56K，底部合计和改之前一样。
+
+## 需要你知道的几点
+
+- **PPV 的口径**：我按你说的“现在的减去 rebates”做，所以 1、4、6、9 开头的行（reclass、MA adjustment、退货等，共 47 行）也留在 PPV 里，11 月这部分净额是 28,536.13。如果严格只算 5 开头，11 月会是 458,130.64，PPV 加 Rebates 就对不上 finance 的总数了。
+- **没动的地方**：顶部 PPV Status 的条形图和 Current 仍是 PPV 加 rebates（11 月 651.23K，对比 Commit 495.88K）。从数字看 Commit 更像不含 rebate 的口径，要不要把 Current 也改掉由你定。PPV Analysis 页也没动。
+- **旧的 Excel Rebate (Actual)**：合计公式里还加着它，数据只到 2025 年 11 月，现在贡献为 0。2026 年 10 月之后的 rebate 不要再往那张表里填，否则合计会重复算一次。
+- **你发来的这份文件有个不一致**：PPV_Details 读的是 12 月 1 日 15:25 的最终版 11 月文件，SQL_Actual PPV 还是更早一次刷新读到的旧版（673,962.38 对 651,231.18，差 22,731.20）。所以这份文件里底部合计和上面几张卡加不起来。放了新文件后用 Home > Refresh 全量刷，不要只刷 PPV_Details 一张表。
+- **Rebates 卡为空的两种正常情况**：所选月份还没有 3 开头的行（比如 10 月），或者选了 Tactical、Buyer、Vendor（rebate 行没有 supplier）。
+
+我这边跑不了 Power BI 引擎：DAX 做了语法校验和字段引用核对，数字是用 pbix 里缓存的数据重算的，所以第 1 步的查询结果才是最终确认。如果你想，我也可以直接在你电脑的 Power BI Desktop 里把这几步做完。
