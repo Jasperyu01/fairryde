@@ -1,68 +1,97 @@
-先把这个 pbix 拆开，看清楚 PPV_Details 的结构和 Monthly Summary 那两张 card 现在是怎么算的，再动手改。
+我先把这份新的 pbix 拆开，确认多算具体出在哪些行、影响哪些页面，再把修改方案在数据上模拟验证一遍。
 
-不用动 Power Query，也不用改任何现有 measure。在 PPV_Details 上加两个 measure，再把 Monthly Summary 左右两个面板里的 PPV 卡和 Rebates 卡（共 4 张）换过去就行。底部合计卡不用动：它本来就含这两行 rebate，只是之前算在 PPV 里。
+这份文件和上周五那份完全相同（数据到 22 Nov）。PO 多算有两个根因，改法在下面，我已经在数据上模拟验证过。另外查出第三个问题：S/4 上线后的收货金额高了约 25%。
 
-## 第 1 步：加 measure
+## 问题 1：ECC 的 open PO 行还留在数据里（最大）
 
-在 DAX query view 里粘贴并 Run，数字对了再点 Update model（和上次加 `@PPV Calc` 那批一样）。格式会自动是 $。
+Type = "PO" 的行里有 19,128 行是 ECC 的 open PO，金额 252M（带报表筛选，下同）。这些订单已经搬到 S/4，在数据里又出现了一次。GR 行没有重复。
 
-```dax
-DEFINE
-    MEASURE PPV_Details[@PPV Rebates] =
-        CALCULATE (
-            SUM ( PPV_Details[Calc PPV] ),
-            KEEPFILTERS ( LEFT ( PPV_Details[Last Ref Doc], 1 ) = "3" )
-        )
-    MEASURE PPV_Details[@PPV Calc excl Rebates] =
-        [@PPV Calc] - [@PPV Rebates]
+| 按 Date 年份的 spend | 现在 | 修完 | 多算 |
+|---|---|---|---|
+| 2026 | 409.2M | 315.4M | 30% |
+| 2027 | 326.1M | 169.2M | 93% |
 
-EVALUATE
-SUMMARIZECOLUMNS (
-    PPV_Details[Year],
-    PPV_Details[Month],
-    "PPV now", [@PPV Calc],
-    "Rebates", [@PPV Rebates],
-    "PPV excl Rebates", [@PPV Calc excl Rebates]
-)
-ORDER BY PPV_Details[Year], PPV_Details[Month]
+影响所有带 open PO 的页面：Day1、Day2 三页、Day 3、Scale Price、Export tab，以及 `[2026 Total GR/PO Spend]` 等度量值。
 
-EVALUATE
-SELECTCOLUMNS (
-    FILTER ( PPV_Details, LEFT ( PPV_Details[Last Ref Doc], 1 ) = "3" ),
-    "Year", PPV_Details[Year],
-    "Month", PPV_Details[Month],
-    "Last Ref Doc", PPV_Details[Last Ref Doc],
-    "Item Text", PPV_Details[Item Text],
-    "Calc PPV", PPV_Details[Calc PPV]
-)
+## 问题 2：迁移 PO 的 PO Create Date 是迁移日期
+
+5,580 张迁移 PO（258M）的 Create Date 是 4 到 10 Oct 2026，不是原始日期。影响用 PO Create Date 的页面：Past 6 months PO created、Past 12 month PO price Trend、Export tab。
+
+## 怎么改
+
+**第 1 步：在 SSMS 导一次迁移 PO 的原始日期。** SQL 里的 `PO_DT` 保留了原日期。
+
+```sql
+SELECT CAST(po.PO_NBR AS bigint)   AS PO_NBR,
+       CAST(MIN(po.PO_DT) AS date) AS ORIG_PO_DT
+FROM [DUN02_HESDATAMART01].[dbo].[PRCH_ORDR] AS po WITH (NOLOCK)
+WHERE po.CO_CD = '8093'
+  AND po.CREAT_BY_NM = 'DATA_CNV'
+  AND po.PO_CATG_CD = 'F'
+  AND po.PO_NBR NOT LIKE '%[^0-9]%'
+GROUP BY po.PO_NBR
+ORDER BY 1;
 ```
 
-按你发来的这份 pbix 里的数据，Result 1 应该是（12 月会多一行）：
+结果连表头复制到 Excel，存成 `Migrated PO Original Date.xlsx`（Sheet1），放在 `Intelligent sourcing PBI data` 文件夹。应该有 5,580 行以上。迁移只发生一次，这个文件以后不用更新。
 
-| Year | Month | PPV now | Rebates | PPV excl Rebates |
-|---|---|---|---|---|
-| 2026 | 9 | 211,167.84 | 空 | 211,167.84 |
-| 2026 | 10 | 213,141.93 | 空 | 213,141.93 |
-| 2026 | 11 | 651,231.18 | 164,564.41 | 486,666.77 |
+**第 2 步：新建查询 `MigratedPO_OrigDate`，取消 Enable load。**
 
-Result 2 应该只有两行：3100000005（CN FOR REBATE-SEP26，7,366.02）和 3100000632（KC 42，157,198.39）。合计 164,564.41，和 Estimation 页 11 月的 Rebate 164,698.39 只差 133.98，说明 3 开头确实就是 rebates。
+```
+let
+    Source = Excel.Workbook(File.Contents("\\ap1nas101it0593.file.core.windows.net\sinfile\Data\Procurement\Buyer's Folder\Zie Ting\Intelligent sourcing PBI data\Migrated PO Original Date.xlsx"), null, true),
+    Sheet = Source{[Item="Sheet1",Kind="Sheet"]}[Data],
+    Promoted = Table.PromoteHeaders(Sheet, [PromoteAllScalars=true]),
+    Typed = Table.TransformColumnTypes(Promoted, {{"PO_NBR", Int64.Type}, {"ORIG_PO_DT", type date}}),
+    Kept = Table.SelectColumns(Typed, {"PO_NBR", "ORIG_PO_DT"}),
+    NoBlank = Table.SelectRows(Kept, each [PO_NBR] <> null and [ORIG_PO_DT] <> null),
+    Deduped = Table.Distinct(NoBlank, {"PO_NBR"})
+in
+    Deduped
+```
 
-## 第 2 步：换卡片
+**第 3 步：在 `ISO Data combined` 的 Advanced Editor 里，把下面 7 行插在 `#"Filtered Rows"` 那一步后面。**
 
-左边 Incoming (~75% OTD) 和右边 Incoming (100% OTD) 两个面板各做一遍：
+```
+    // ===== S/4 fix (Dec 2026) =====
+    // a) Look up the original PO date of POs migrated from ECC to S/4
+    #"S4 Fix - Merge" = Table.NestedJoin(#"Filtered Rows", {"PO #"}, MigratedPO_OrigDate, {"PO_NBR"}, "Mig", JoinKind.LeftOuter),
+    #"S4 Fix - Expand" = Table.ExpandTableColumn(#"S4 Fix - Merge", "Mig", {"ORIG_PO_DT"}),
+    // b) Drop open-PO lines frozen in ECC (not migrated, created before cutover). GR rows are kept
+    #"S4 Fix - Drop ECC Open PO" = Table.SelectRows(#"S4 Fix - Expand", each not ([Type] = "PO" and [ORIG_PO_DT] = null and [PO Create Date] <> null and [PO Create Date] < #date(2026, 10, 1))),
+    // c) Migrated POs: replace the migration date with the original PO date
+    #"S4 Fix - Flag" = Table.AddColumn(#"S4 Fix - Drop ECC Open PO", "Migrated PO", each if [ORIG_PO_DT] <> null then "Y" else "N", type text),
+    #"S4 Fix - New Date" = Table.AddColumn(#"S4 Fix - Flag", "PO Create Date fixed", each if [ORIG_PO_DT] <> null then [ORIG_PO_DT] else [PO Create Date], type date),
+    #"S4 Fix - Remove" = Table.RemoveColumns(#"S4 Fix - New Date", {"PO Create Date", "ORIG_PO_DT"}),
+    #"S4 Fix - Rename" = Table.RenameColumns(#"S4 Fix - Remove", {{"PO Create Date fixed", "PO Create Date"}}),
+```
 
-1. **Rebates 空卡**：Fields 里的 Sum of Value 换成 `@PPV Rebates`。
-2. **GR Completed 下面的 PPV 卡**：字段换成 `@PPV Calc excl Rebates`，双击字段名改回 PPV。
-3. **同一张 PPV 卡的底色**：Format > General > Effects > Background 的 fx，把依据字段从 Sum of #Actual PPV 改成 `@PPV Calc excl Rebates`。不改的话底色还是按含 rebate 的数判断正负。
+然后把紧接着的 `#"Replaced Errors3"` 那一步里的 `#"Filtered Rows"` 改成 `#"S4 Fix - Rename"`。列名没变，现有 visual 和筛选不用动。
 
-改完选 2026 年 11 月，应该看到 PPV $486.67K、Rebates $164.56K，底部合计和改之前一样。
+## 改完怎么验证
 
-## 需要你知道的几点
+以下是这份数据的预期值，你刷新后数据更新，会略有出入：
 
-- **PPV 的口径**：我按你说的“现在的减去 rebates”做，所以 1、4、6、9 开头的行（reclass、MA adjustment、退货等，共 47 行）也留在 PPV 里，11 月这部分净额是 28,536.13。如果严格只算 5 开头，11 月会是 458,130.64，PPV 加 Rebates 就对不上 finance 的总数了。
-- **没动的地方**：顶部 PPV Status 的条形图和 Current 仍是 PPV 加 rebates（11 月 651.23K，对比 Commit 495.88K）。从数字看 Commit 更像不含 rebate 的口径，要不要把 Current 也改掉由你定。PPV Analysis 页也没动。
-- **旧的 Excel Rebate (Actual)**：合计公式里还加着它，数据只到 2025 年 11 月，现在贡献为 0。2026 年 10 月之后的 rebate 不要再往那张表里填，否则合计会重复算一次。
-- **你发来的这份文件有个不一致**：PPV_Details 读的是 12 月 1 日 15:25 的最终版 11 月文件，SQL_Actual PPV 还是更早一次刷新读到的旧版（673,962.38 对 651,231.18，差 22,731.20）。所以这份文件里底部合计和上面几张卡加不起来。放了新文件后用 Home > Refresh 全量刷，不要只刷 PPV_Details 一张表。
-- **Rebates 卡为空的两种正常情况**：所选月份还没有 3 开头的行（比如 10 月），或者选了 Tactical、Buyer、Vendor（rebate 行没有 supplier）。
+| 检查项 | 现在 | 修完 |
+|---|---|---|
+| 总行数 | 221,367 | 202,239 |
+| PO Create Date = 2026 的 spend | 584.7M | 约 335M |
+| 其中 2026-10 这个月 | 259.3M | 约 1M |
+| 2026-01 到 2026-09 各月 | 13 到 77M | 基本不变 |
 
-我这边跑不了 Power BI 引擎：DAX 做了语法校验和字段引用核对，数字是用 pbix 里缓存的数据重算的，所以第 1 步的查询结果才是最终确认。如果你想，我也可以直接在你电脑的 Power BI Desktop 里把这几步做完。
+如果 2026-10 还剩很多，说明第 1 步的文件没匹配上，先检查 PO_NBR 是不是数字类型。
+
+我还核对了部分收货的订单：400 个里 395 个，迁移过去的数量正好等于未收货部分，没有一个是带全量过去的。所以删掉 ECC open PO 行不会漏算，也不会留下重复。
+
+## 问题 3（新发现）：S/4 上线后的 GR 金额高了约 25%
+
+这个不是重复，是币种换算错了，出在上游数据，这个 pbix 只是照读。
+
+- 和财务收货对比：Jul 到 Sep 的比值是 0.98 到 0.99，Oct 是 1.26，Nov 是 1.24。
+- 按 PO 币种看：USD 高 27%，SGD 正确，GBP 高 66%，CAD 低 10%。看起来是把 SGD 金额当成 PO 币种去换算了。
+- PPV 因此严重失真：Oct 和 Nov 的 PPV% 是 -20% 和 -21%，之前是 -1% 到 -2%。显示 -9.4M，按 PO 价重算约 -0.7M。
+- 到 22 Nov 为止 spend 多算约 9M，之后每个月都会继续多算。
+
+上面修完的 335M 里还含这 9M。这个有两条路：找上游数据的负责人改，或者在这个 pbix 里用 SQL 的 PO 价格重算 S/4 的 GR 金额和 PPV。
+
+你决定走哪条路，要在 pbix 里补的话我来写代码。
