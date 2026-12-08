@@ -1,923 +1,106 @@
-Both price methods match the model's exact price on all 103 single-PO parts, so the PO-line price is safe to use. Now writing the full measure set and a Python emulator of it.
+我先按新规则（Profit Center 以 910 结尾算 rebate，描述里有 997 MTL GR 2750 的整行剔除）重新核对数据，再改公式。
 
-Now a structural check of the DAX against the model: every table, column and measure name must exist, parentheses and VAR/RETURN must pair up, and only known functions may be used.
+改两处就够了：rebate 规则只改 `@PPV Rebates` 这一个 measure，997 那行在 Power Query 里直接删掉。4 张卡片和 `@PPV Calc excl Rebates` 都不用动。
 
-No problems found: 33 new measures, no name clashes, all table/column/measure references exist. Now computing the exact values the DAX check queries should return.
+997 放在 Power Query 里删，是因为删在源头的话，所有用到 PPV_Details 的地方都会一起少掉这行：PPV Analysis 页、顶部 Current，还有底部合计卡（它的 SQL_Actual PPV 部分就是读 PPV_Details 的）。
 
-Design, DAX and check numbers are done and verified. Now assembling the step-by-step guide. First I'll read back the final tested DAX so the guide carries it exactly.
+## 1. Power Query：删掉 997 那行
 
-Now writing the guide. The prose goes into a template, and the DAX blocks and expected results are filled in by script straight from the tested files, so nothing is retyped by hand.
+打开 PPV_Details 的 Advanced Editor，找到这一行：
 
-The guide reads correctly end to end. Saving it to the project so it sits next to the earlier guides, then I'll post it here.
-
-我按现在的模型把 PN Detail 页的做法写好了，下面是完整指南。
-
-- **价格阶梯：** 只比 4 个价：PPX、Current price、Last PO price、Best China price，不放明年 3 月的价，也不放 15% 目标价。
-- **为什么能多省：** 分三层说明：一段解释文字、一张中国 vendor 表、一张 PO 表。
-
-这 34 个度量值还没在 Power BI 里实际跑过，第 3 部分的对数一定要做。我在你文件导出的数据上用 Python 逐行模拟过，全部零件的一致性检查都通过了。
-
-有一个零件建议先去核实：103097667。下面"顺带发现的事"第 3 条有说明，它一个零件就占了整个中国模拟多省金额的 12.5%。
-
-这份指南也存进了项目，路径是 `claude/iCruise_PBI_pn_detail_guide.md`。
-
----
-
-# iCruise PBI：PN Detail 页（配合 Best Price (China)，看每个零件为什么能多省）
-
-在 `iCruise_2027_Cost_Reduction1.pbix`（8 Dec 2026 09:36 刷新的版本）上做。新建 1 张小表、34 个度量值、1 个页面，改 PO_Lines 两个列的显示设置，再改 China 页零件表的标题；现有的度量值、计算列和其他页面都不动。大约 60 到 90 分钟。从上往下做，哪一步的对数对不上就先停下来，把结果发我。
-
-## 这一页怎么用、放了什么
-
-进入方式：在 Best Price (China) 页的零件表里右键一个零件 > Drill through > PN Detail。BOM Detail、Open FA、Overview 的表里也有 `Part_Price[Part PN]`，同样可以右键进来。PN Detail 本来就是隐藏页，只从这里进。
-
-```text
-+------------------------------------------------------------------------------------+
-|                    iCruise 2027 Cost Reduction - PN Detail                         |
-| 103301912  PRESS HSG,...            | Mechanical > Housing | Purch group R87 | ... |
-| PPX | Current price | Saving % now | Best China price | Saving % at best | Extra   |
-| Current price vs best China price (one paragraph)            | Action log          |
-| Unit price (USD)            | China vendors with a price for this part             |
-| Where used                  | POs for this part                                    |
-+------------------------------------------------------------------------------------+
+```
+    TextCleaned = Table.TransformColumns(Renamed, List.Transform(TextColumns, (c) => {c, CleanText, type nullable text})),
 ```
 
-**Unit price 的 4 根条**（不放 PPX Mar 2027，也不放 15% 目标价）：
+在它下面加三行：
 
-| 条 | 是什么 | 和其他页的关系 |
-|---|---|---|
-| PPX (30 Sep 2026) | Baseline PPX | 所有页的基准 |
-| Current price | 最近 3 张 PO 的数量加权平均（有 open FA 的 vendor、intercompany 不算） | 所有页的 saving 都用它 |
-| Last PO price | 这 3 张里最新的那一张 PO 的单价 | 比 Current 低，说明最新的 PO 已经更便宜 |
-| Best China price | 11 家中国 vendor 里最低的价：每家取最近一张 PO 价和 SAP scale price 里低的那个；scale price 按下单量取档，下单量 = 2027 用量 / 4（向上取整） | 和 China 页零件表的 Best China Price 是同一个数 |
+```
+    // 5b. Lines whose Material Desc contains "997 MTL GR 2750" offset an earlier posting: removed, never counted
+    No997 = Table.SelectRows(TextCleaned, each
+        [Item Text] = null or not Text.Contains([Item Text], "997 MTL GR 2750", Comparer.OrdinalIgnoreCase)),
+```
 
-颜色：PPX 灰色；比 PPX 低是蓝色，比 PPX 高是橙色，和 BOM Detail 的意思一样。
+再往下几行找到 KeysCleaned，把里面的 `TextCleaned` 改成 `No997`：
 
-**"为什么能多省" 分三层看：**
+```
+    KeysCleaned = Table.TransformColumns(No997, List.Transform(KeyColumns, (c) => {c, TrimZeros, type nullable text})),
+```
 
-1. **解释表**：一段话说清楚 current price 怎么来的；最便宜的中国价是哪一家、来自 PO 还是报价、按多少量取的档；这家走到哪一步（Quote only、FA open、FA done、In production）；每个、每年比现在多省多少。右边是 action log。
-2. **China vendors 表**：这个零件每家中国 vendor 的最近 PO 价、scale price 和档位、取哪个、状态。标 `Cheapest: used` 的那一行就是 China 页模拟用的价。
-3. **POs 表**：这个零件 2026 到 2027 年交货的每一张 PO，标出哪几张算进了 current price（Yes），其他的为什么不算（intercompany、vendor 有 open FA、PO 单位不是库存单位、Oct 2025 以前下的单）。Yes 那几行的数量加权平均就是 current price：所有算进 current price 的 PO 都在表里的 979 个零件中，975 个对到分。
+改完 Close & Apply，再点一次 Home > Refresh 全量刷新。
 
-**Where used**：每个 in-scope BOM 的每台用量、2027 台数、每台多省多少。J Cruise 那一行的数和 China 页零件表的 Extra Saving per Tool 一样。
+- export 里的 Material Desc 在模型里改名叫 Item Text，所以条件写在 Item Text 上。
+- `[Item Text] = null or` 这半句不能省。不加的话，描述为空的 7 行也会被一起删掉。
 
-## 先说几件顺带发现的事
+## 2. 改 `@PPV Rebates`
 
-1. **隐藏的 PN Detail 页上留着一个 Year 切片器，保存时选的是 2027。** 它会筛 PO_Lines，PO 表和中国 PO 价都只剩 2027 年交货的行，数会错。第 1 部分先删掉它。
-2. `PO_Lines[PO Number]` 的汇总方式是 Sum，`PO_Lines[PO Date]` 的格式是 Long Date。不改的话 PO 表里会出现 Sum of PO Number 和很长的日期。第 1 部分改。
-3. **103097667（CYL,1.8755 ID,RODSEAL）值得马上核实。** Seed 的 PO 4540164978（18 Nov 2026，150 个）是 USD 33.60，Hyperion 是 USD 457.84；Seed 在 SAP 的 info record 是 CNY 232 到 224（约 USD 34）。这一个零件在 China 模拟里一年多省 USD 627,821，占全部零件多省金额 USD 5,041,309 的 12.5%，J Cruise 每台多省 USD 2,308（第二大）。这张 PO 也已经算进了 current price。如果 Seed 的价其实是 USD 232 左右（info record 的币种录错了），这张 PO 的价也错了。新页面上打开这个零件一眼就能看到。
-4. 5 个零件最新的那张 PO（5 到 7 Dec 新建）在 current price 里算了，但还不在 PO_Lines 里（PO_Lines 按交货行取数），所以没有 Last PO price 那根条：102952633、102779037、120140511、120159505、103161516。J Cruise 里的两个（102952633、120140511）单价是 10.20 和 0.06，影响很小。
-
----
-
-## 第 0 部分：备份
-
-1. File > Save as，另存一个副本（比如 `iCruise_2027_Cost_Reduction_PN.pbix`），在副本上改。
-2. **做完第 7 部分之前不要点 Refresh。** 下面的对数都是按文件里现在的数据（8 Dec 09:36 刷新）算的。
-
-## 第 1 部分：清理 PN Detail 页，改 PO_Lines 两列
-
-1. 下面页签里点 PN Detail（隐藏页，页签上有隐藏的图标）。点右上角的 Year 切片器，按 Delete。这一页现在是空的。
-2. 左边 **Table view**，右边 Data 面板展开 `PO_Lines`，点 **PO Number** 列：上方 Column tools > Summarization 选 **Don't summarize**。Format 保持 Whole number，不要千分位。
-3. 点 `PO_Lines` 的 **PO Date** 列：Column tools > Format 选 Custom，Custom format 填 `d mmm yyyy`（没有 Custom 就选 14-Mar-2001 那种）。
-
-这两列没有用在其他页面上，改了不影响别的。
-
-## 第 2 部分：新建表 PN_Ladder（价格阶梯的 4 行）
-
-**Table view** > Home > **New table**（或 Table tools > New table），把公式栏里的内容全删掉，粘贴，回车：
+在右侧 Data 里点开这个 measure，把公式整个换成下面这个：
 
 ```dax
-PN_Ladder =
-DATATABLE (
-    "Price Point", STRING,
-    "Sort", INTEGER,
-    {
-        { "PPX (30 Sep 2026)", 1 },
-        { "Current price", 2 },
-        { "Last PO price", 3 },
-        { "Best China price", 4 }
-    }
+@PPV Rebates =
+CALCULATE (
+    SUM ( PPV_Details[Calc PPV] ),
+    KEEPFILTERS ( RIGHT ( PPV_Details[Profit Center], 3 ) = "910" )
 )
 ```
 
-应该是 4 行。然后：
-
-1. 点 **Price Point** 列：Column tools > **Sort by column** > **Sort**。
-2. 右键 **Sort** 列 > **Hide in report view**。
-
-## 第 3 部分：34 个度量值
-
-1. 左边 **DAX query view**，新开一个 tab，把下面整段粘进去（前面 DEFINE 是 34 个度量值，后面 6 个 EVALUATE 是对数用的），点 **Run**。这时度量值只在这个查询里，模型还没变。
-2. 在下面的 Result 1 到 Result 6 之间切换，和后面的表对一遍。下面的数四舍五入到 2 位；日期的显示样式跟电脑的区域设置走。
-3. 都对上以后，点编辑器上方的 **Update model with changes (34)**，确认。34 个度量值会加到 `_Measures` 表里。
+## 3. 在 DAX query view 里核对
 
 ```dax
-DEFINE
-    // ===== PN Detail page: one part at a time (drill through on Part_Price[Part PN])
-    // ----- header and cards
-    MEASURE '_Measures'[PN Selected] =
-        SELECTEDVALUE ( Part_Price[PN Label], "Pick one part" )
-    MEASURE '_Measures'[PN Info] =
-        IF (
-            HASONEVALUE ( Part_Price[Part PN] ),
-            VAR boms = SELECTEDVALUE ( Part_Price[BOMs Used] )
-            RETURN
-                SELECTEDVALUE ( Part_Price[Commodity] ) & " > " & SELECTEDVALUE ( Part_Price[Product] )
-                    & " | Purch group " & SELECTEDVALUE ( Part_Price[Purch Group] )
-                    & IF ( SELECTEDVALUE ( Part_Price[Top 80%] ) = "Y", " | Top 80%", "" )
-                    & " | 2027 qty " & FORMAT ( SELECTEDVALUE ( Part_Price[Ann Qty 2027] ), "#,##0" )
-                    & " | in " & boms & IF ( boms = 1, " BOM", " BOMs" )
-        )
-    MEASURE '_Measures'[PN PPX] =
-        IF ( HASONEVALUE ( Part_Price[Part PN] ), MAX ( Part_Price[Baseline PPX USD] ) )
-    MEASURE '_Measures'[PN Current Price] =
-        IF ( HASONEVALUE ( Part_Price[Part PN] ), MAX ( Part_Price[Current Price USD] ) )
-    MEASURE '_Measures'[PN Saving Now %] =
-        DIVIDE ( [PN PPX] - [PN Current Price], [PN PPX] )
-    // newest of the POs behind the current price (first number in Last 3 PO Numbers)
-    MEASURE '_Measures'[PN Last PO Price] =
-        IF (
-            HASONEVALUE ( Part_Price[Part PN] ),
-            VAR s = SELECTEDVALUE ( Part_Price[Last 3 PO Numbers] )
-            VAR po = IF ( LEN ( s ) > 0, PATHITEM ( SUBSTITUTE ( s, ", ", "|" ), 1, INTEGER ) )
-            VAR lines =
-                FILTER (
-                    PO_Lines,
-                    PO_Lines[PO Number] = po
-                        && PO_Lines[Priced Line] = "Y"
-                        && PO_Lines[USD Unit Price] > 0
-                )
-            VAR q = SUMX ( lines, PO_Lines[Sched Qty] )
-            VAR p =
-                IF (
-                    q > 0,
-                    DIVIDE ( SUMX ( lines, PO_Lines[USD Unit Price] * PO_Lines[Sched Qty] ), q ),
-                    MINX ( lines, PO_Lines[USD Unit Price] )
-                )
-            RETURN
-                IF (
-                    ISBLANK ( p ) && SELECTEDVALUE ( Part_Price[Last 3 PO Count] ) = 1,
-                    MAX ( Part_Price[Last 3 PO Price USD] ),
-                    p
-                )
-        )
-    MEASURE '_Measures'[PN Best China Price] =
-        IF ( HASONEVALUE ( Part_Price[Part PN] ), MAX ( Part_Price[Best China Price USD] ) )
-    MEASURE '_Measures'[PN Best Case Price] =
-        IF ( HASONEVALUE ( Part_Price[Part PN] ), MAX ( Part_Price[Best Case Price USD] ) )
-    MEASURE '_Measures'[PN Best Saving %] =
-        DIVIDE ( [PN PPX] - [PN Best Case Price], [PN PPX] )
-    MEASURE '_Measures'[PN Extra Saving per Unit] =
-        [PN Current Price] - [PN Best Case Price]
-    MEASURE '_Measures'[PN Extra Saving 2027] =
-        IF ( HASONEVALUE ( Part_Price[Part PN] ), MAX ( Part_Price[Ann Qty 2027] ) * [PN Extra Saving per Unit] )
-    MEASURE '_Measures'[PN Best China Text] =
-        IF (
-            HASONEVALUE ( Part_Price[Part PN] ),
-            VAR p = [PN Best China Price]
-            RETURN IF ( ISBLANK ( p ), "No China source", FORMAT ( p, "$#,##0.00" ) )
-        )
-    // ----- unit price ladder (rows come from the PN_Ladder table)
-    MEASURE '_Measures'[PN Ladder Price] =
-        SWITCH (
-            SELECTEDVALUE ( PN_Ladder[Sort] ),
-            1, [PN PPX],
-            2, [PN Current Price],
-            3, [PN Last PO Price],
-            4, [PN Best China Price]
-        )
-    MEASURE '_Measures'[PN Ladder Color] =
-        VAR p = [PN Ladder Price]
-        RETURN
-            SWITCH (
-                TRUE (),
-                ISBLANK ( p ), BLANK (),
-                SELECTEDVALUE ( PN_Ladder[Sort] ) = 1, "#6F6D68",
-                p > [PN PPX], "#EB6834",
-                "#2A78D6"
-            )
-    MEASURE '_Measures'[PN Ladder vs PPX %] =
-        VAR p = [PN Ladder Price]
-        RETURN IF ( NOT ISBLANK ( p ), DIVIDE ( [PN PPX] - p, [PN PPX] ) )
-    // ----- China vendors for this part (rows come from China_Vendor), same rules as the Part_Price China columns
-    MEASURE '_Measures'[PN CN PO Price] =
-        VAR vc = SELECTEDVALUE ( China_Vendor[Vendor Number] )
-        VAR lines =
-            FILTER (
-                PO_Lines,
-                PO_Lines[Vendor Number] = vc
-                    && PO_Lines[Priced Line] = "Y"
-                    && PO_Lines[USD Unit Price] > 0
-            )
-        VAR d = MAXX ( lines, PO_Lines[PO Date] )
-        VAR dl = FILTER ( lines, PO_Lines[PO Date] = d )
-        VAR po = MAXX ( dl, PO_Lines[PO Number] )
-        RETURN
-            IF (
-                HASONEVALUE ( Part_Price[Part PN] ) && NOT ISBLANK ( vc ),
-                MINX ( FILTER ( dl, PO_Lines[PO Number] = po ), PO_Lines[USD Unit Price] )
-            )
-    MEASURE '_Measures'[PN CN PO Date] =
-        VAR vc = SELECTEDVALUE ( China_Vendor[Vendor Number] )
-        RETURN
-            IF (
-                HASONEVALUE ( Part_Price[Part PN] ) && NOT ISBLANK ( vc ),
-                MAXX (
-                    FILTER (
-                        PO_Lines,
-                        PO_Lines[Vendor Number] = vc
-                            && PO_Lines[Priced Line] = "Y"
-                            && PO_Lines[USD Unit Price] > 0
-                    ),
-                    PO_Lines[PO Date]
-                )
-            )
-    MEASURE '_Measures'[PN CN PO Number] =
-        VAR vc = SELECTEDVALUE ( China_Vendor[Vendor Number] )
-        VAR lines =
-            FILTER (
-                PO_Lines,
-                PO_Lines[Vendor Number] = vc
-                    && PO_Lines[Priced Line] = "Y"
-                    && PO_Lines[USD Unit Price] > 0
-            )
-        VAR d = MAXX ( lines, PO_Lines[PO Date] )
-        RETURN
-            IF (
-                HASONEVALUE ( Part_Price[Part PN] ) && NOT ISBLANK ( vc ),
-                MAXX ( FILTER ( lines, PO_Lines[PO Date] = d ), PO_Lines[PO Number] )
-            )
-    MEASURE '_Measures'[PN CN Scale Price] =
-        VAR pnText = FORMAT ( SELECTEDVALUE ( Part_Price[Part PN] ), "0" )
-        VAR q = ROUNDUP ( DIVIDE ( SELECTEDVALUE ( Part_Price[Ann Qty 2027] ), MAX ( China_Settings[Orders per Year] ) ), 0 )
-        VAR t = TODAY ()
-        VAR vc = SELECTEDVALUE ( China_Vendor[Vendor Number] )
-        VAR allPN = FILTER ( Scale_Price, Scale_Price[PART_NUMBER] = pnText )
-        VAR vr =
-            FILTER (
-                allPN,
-                Scale_Price[VENDOR_CODE] = vc
-                    && Scale_Price[COND_CURRENCY] = "USD"
-                    && Scale_Price[UOM] = "EA"
-                    && Scale_Price[PRICE_PER_UNIT] > 0
-                    && Scale_Price[VALID_TO] >= t
-            )
-        VAR vt = MINX ( vr, Scale_Price[VALID_TO] )
-        VAR tiers = FILTER ( vr, Scale_Price[VALID_TO] = vt )
-        VAR sqOk = MAXX ( FILTER ( tiers, Scale_Price[SCALE_QTY] <= q ), Scale_Price[SCALE_QTY] )
-        VAR sq = IF ( ISBLANK ( sqOk ), MINX ( tiers, Scale_Price[SCALE_QTY] ), sqOk )
-        RETURN
-            IF (
-                HASONEVALUE ( Part_Price[Part PN] ) && NOT ISBLANK ( vc ),
-                MINX ( FILTER ( tiers, Scale_Price[SCALE_QTY] = sq ), Scale_Price[PRICE_PER_UNIT] )
-            )
-    MEASURE '_Measures'[PN CN Scale Tier] =
-        VAR pnText = FORMAT ( SELECTEDVALUE ( Part_Price[Part PN] ), "0" )
-        VAR q = ROUNDUP ( DIVIDE ( SELECTEDVALUE ( Part_Price[Ann Qty 2027] ), MAX ( China_Settings[Orders per Year] ) ), 0 )
-        VAR t = TODAY ()
-        VAR vc = SELECTEDVALUE ( China_Vendor[Vendor Number] )
-        VAR allPN = FILTER ( Scale_Price, Scale_Price[PART_NUMBER] = pnText )
-        VAR vr =
-            FILTER (
-                allPN,
-                Scale_Price[VENDOR_CODE] = vc
-                    && Scale_Price[COND_CURRENCY] = "USD"
-                    && Scale_Price[UOM] = "EA"
-                    && Scale_Price[PRICE_PER_UNIT] > 0
-                    && Scale_Price[VALID_TO] >= t
-            )
-        VAR vt = MINX ( vr, Scale_Price[VALID_TO] )
-        VAR tiers = FILTER ( vr, Scale_Price[VALID_TO] = vt )
-        VAR sqOk = MAXX ( FILTER ( tiers, Scale_Price[SCALE_QTY] <= q ), Scale_Price[SCALE_QTY] )
-        RETURN
-            IF (
-                HASONEVALUE ( Part_Price[Part PN] ) && NOT ISBLANK ( vc ),
-                IF ( ISBLANK ( sqOk ), MINX ( tiers, Scale_Price[SCALE_QTY] ), sqOk )
-            )
-    MEASURE '_Measures'[PN CN Offer] =
-        VAR p = [PN CN PO Price]
-        VAR s = [PN CN Scale Price]
-        RETURN
-            SWITCH (
-                TRUE (),
-                ISBLANK ( p ), s,
-                ISBLANK ( s ), p,
-                s < p, s,
-                p
-            )
-    MEASURE '_Measures'[PN CN Status] =
-        VAR vc = SELECTEDVALUE ( China_Vendor[Vendor Number] )
-        VAR pn = SELECTEDVALUE ( Part_Price[Part PN] )
-        VAR faOpen =
-            NOT ISEMPTY (
-                FILTER (
-                    Open_PO,
-                    Open_PO[Part PN] = pn
-                        && Open_PO[Vendor Number] = vc
-                        && Open_PO[Storage Location] = "S2FA"
-                )
-            )
-        VAR lines =
-            FILTER (
-                PO_Lines,
-                PO_Lines[Vendor Number] = vc
-                    && PO_Lines[Priced Line] = "Y"
-                    && PO_Lines[USD Unit Price] > 0
-            )
-        VAR prod = NOT ISEMPTY ( FILTER ( lines, PO_Lines[FA PO] = "N" ) )
-        RETURN
-            IF (
-                NOT ISBLANK ( [PN CN Offer] ),
-                SWITCH (
-                    TRUE (),
-                    faOpen, "FA open",
-                    prod, "In production",
-                    NOT ISEMPTY ( lines ), "FA done",
-                    "Quote only"
-                )
-            )
-    MEASURE '_Measures'[PN CN Saving vs Current %] =
-        VAR o = [PN CN Offer]
-        RETURN IF ( NOT ISBLANK ( o ), DIVIDE ( [PN Current Price] - o, [PN Current Price] ) )
-    MEASURE '_Measures'[PN CN Pick] =
-        VAR vc = SELECTEDVALUE ( China_Vendor[Vendor Number] )
-        RETURN
-            IF (
-                NOT ISBLANK ( [PN CN Offer] ) && vc = SELECTEDVALUE ( Part_Price[Best China Vendor No] ),
-                IF (
-                    SELECTEDVALUE ( Part_Price[Best Case Basis] ) = "Cheaper China source",
-                    "Cheapest: used",
-                    "Cheapest: not below current"
-                )
-            )
-    // ----- POs for this part (rows come from PO_Lines[PO Date] and PO_Lines[PO Number])
-    MEASURE '_Measures'[PN PO Vendor] =
-        VAR v = SELECTEDVALUE ( PO_Lines[Vendor Number] )
-        RETURN
-            IF (
-                NOT ISBLANK ( v ),
-                COALESCE (
-                    CALCULATE ( SELECTEDVALUE ( China_Vendor[Vendor Name] ), China_Vendor[Vendor Number] = v ),
-                    CALCULATE ( SELECTEDVALUE ( Open_PO[Vendor Name] ), Open_PO[Vendor Number] = v ),
-                    CALCULATE ( SELECTEDVALUE ( Scale_Price[VENDOR_NAME] ), Scale_Price[VENDOR_CODE] = v ),
-                    CALCULATE ( SELECTEDVALUE ( ZMMRP[Name] ), REMOVEFILTERS ( Part_Price ), ZMMRP[Vendor Code] = v ),
-                    v
-                )
-            )
-    MEASURE '_Measures'[PN PO Price] =
-        IF (
-            HASONEVALUE ( PO_Lines[PO Number] ),
-            VAR lines =
-                FILTER (
-                    PO_Lines,
-                    PO_Lines[Priced Line] = "Y"
-                        && PO_Lines[USD Unit Price] > 0
-                )
-            VAR q = SUMX ( lines, PO_Lines[Sched Qty] )
-            RETURN
-                IF (
-                    q > 0,
-                    DIVIDE ( SUMX ( lines, PO_Lines[USD Unit Price] * PO_Lines[Sched Qty] ), q ),
-                    MINX ( lines, PO_Lines[USD Unit Price] )
-                )
-        )
-    MEASURE '_Measures'[PN PO Qty] =
-        IF ( HASONEVALUE ( PO_Lines[PO Number] ), SUM ( PO_Lines[Sched Qty] ) )
-    MEASURE '_Measures'[PN PO Type] =
-        IF (
-            HASONEVALUE ( PO_Lines[PO Number] ),
-            VAR fa = CALCULATE ( COUNTROWS ( PO_Lines ), PO_Lines[FA PO] = "Y" )
-            VAR prod = CALCULATE ( COUNTROWS ( PO_Lines ), PO_Lines[FA PO] = "N" )
-            RETURN
-                SWITCH (
-                    TRUE (),
-                    fa > 0 && prod > 0, "FA + production",
-                    fa > 0, "FA",
-                    "Production"
-                )
-        )
-    MEASURE '_Measures'[PN PO In Price] =
-        VAR po = SELECTEDVALUE ( PO_Lines[PO Number] )
-        VAR v = SELECTEDVALUE ( PO_Lines[Vendor Number] )
-        VAR d = SELECTEDVALUE ( PO_Lines[PO Date] )
-        VAR pn = SELECTEDVALUE ( Part_Price[Part PN] )
-        VAR l3 = ", " & SELECTEDVALUE ( Part_Price[Last 3 PO Numbers] ) & ","
-        VAR faVendor =
-            NOT ISEMPTY (
-                FILTER (
-                    Open_PO,
-                    Open_PO[Part PN] = pn
-                        && Open_PO[Vendor Number] = v
-                        && Open_PO[Storage Location] = "S2FA"
-                )
-            )
-        VAR priced =
-            NOT ISEMPTY (
-                FILTER (
-                    PO_Lines,
-                    PO_Lines[Priced Line] = "Y"
-                        && PO_Lines[USD Unit Price] > 0
-                )
-            )
-        RETURN
-            IF (
-                NOT ISBLANK ( po ),
-                SWITCH (
-                    TRUE (),
-                    CONTAINSSTRING ( l3, ", " & po & "," ), "Yes",
-                    LEFT ( v, 1 ) = "P", "No: intercompany",
-                    faVendor, "No: vendor has an open FA",
-                    NOT priced, "No: PO unit is not the stock unit",
-                    ( po < 4540000000 || po > 4549999999 ) && d < DATE ( 2025, 10, 1 ), "No: placed before Oct 2025",
-                    "No"
-                )
-            )
-    // 1 = show the PO: it is in the current price, or it has a delivered or open quantity
-    MEASURE '_Measures'[PN PO Show] =
-        VAR po = SELECTEDVALUE ( PO_Lines[PO Number] )
-        VAR l3 = ", " & SELECTEDVALUE ( Part_Price[Last 3 PO Numbers] ) & ","
-        RETURN
-            IF (
-                NOT ISBLANK ( po )
-                    && ( CONTAINSSTRING ( l3, ", " & po & "," ) || SUM ( PO_Lines[Delivery Qty] ) > 0 ),
-                1
-            )
-    // ----- where used
-    MEASURE '_Measures'[PN BOM Builds 2027] =
-        IF ( NOT ISBLANK ( [Qty per Tool Sum] ), MAX ( BOM_Line[Builds 2027 InScope] ) )
-    // same number as Extra Saving per Tool on the Best Price (China) page, with its own format
-    MEASURE '_Measures'[PN Extra Saving per Tool] =
-        [Best Extra Saving per Tool]
-    // ----- explanation
-    MEASURE '_Measures'[PN Why] =
-        IF (
-            HASONEVALUE ( Part_Price[Part PN] ),
-            VAR cur = [PN Current Price]
-            VAR src = SELECTEDVALUE ( Part_Price[Price Source] )
-            VAR n = SELECTEDVALUE ( Part_Price[Last 3 PO Count] )
-            VAR newest = SELECTEDVALUE ( Part_Price[Last 3 PO Newest Date] )
-            VAR curText =
-                "Current price USD " & FORMAT ( cur, "#,##0.00" ) & " is "
-                    & SWITCH (
-                        TRUE (),
-                        LEFT ( src, 4 ) = "Last" && n = 1, "the price of the last PO (" & FORMAT ( newest, "d mmm yyyy" ) & ")",
-                        LEFT ( src, 4 ) = "Last", "the average of the last " & n & " POs (newest " & FORMAT ( newest, "d mmm yyyy" ) & ")",
-                        src = "Drusilla 20 Sep", "Drusilla's 20 Sep price",
-                        src = "Open FA only: PPX", "the PPX, because all its POs are from vendors with an open FA",
-                        "the PPX, because there is no PO price"
-                    )
-                    & ". "
-            VAR vc = SELECTEDVALUE ( Part_Price[Best China Vendor No] )
-            VAR vendor = SELECTEDVALUE ( Part_Price[Best China Vendor] )
-            VAR best = [PN Best China Price]
-            VAR basis = SELECTEDVALUE ( Part_Price[Best Case Basis] )
-            VAR qty = SELECTEDVALUE ( Part_Price[Ann Qty 2027] )
-            VAR opy = MAX ( China_Settings[Orders per Year] )
-            VAR orderQty = ROUNDUP ( DIVIDE ( qty, opy ), 0 )
-            VAR tier = CALCULATE ( [PN CN Scale Tier], China_Vendor[Vendor Number] = vc )
-            VAR fromText =
-                SWITCH (
-                    TRUE (),
-                    SELECTEDVALUE ( Part_Price[Best China Source] ) = "PO",
-                        "its latest PO " & CALCULATE ( [PN CN PO Number], China_Vendor[Vendor Number] = vc )
-                            & " (" & FORMAT ( CALCULATE ( [PN CN PO Date], China_Vendor[Vendor Number] = vc ), "d mmm yyyy" ) & ")",
-                    qty = 0,
-                        "its SAP scale price for " & FORMAT ( tier, "#,##0" ) & "+ pcs (lowest tier: no 2027 volume)",
-                    "its SAP scale price for " & FORMAT ( tier, "#,##0" ) & "+ pcs ("
-                        & IF ( tier > orderQty, "lowest tier; ", "" )
-                        & "order size " & FORMAT ( orderQty, "#,##0" ) & " = 2027 qty " & FORMAT ( qty, "#,##0" ) & " / " & opy & ")"
-                )
-            VAR stText =
-                SWITCH (
-                    SELECTEDVALUE ( Part_Price[Best China Status] ),
-                    "FA open", "FA open: its FA PO is still open",
-                    "FA done", "FA done: FA PO closed, no production PO yet",
-                    "In production", "in production: it already has production POs for this part",
-                    "quote only: no PO for this part yet"
-                )
-            VAR extra = cur - best
-            VAR chinaText =
-                SWITCH (
-                    basis,
-                    "Cheaper China source",
-                        "The cheapest China source is " & vendor & " at USD " & FORMAT ( best, "#,##0.00" )
-                            & ", from " & fromText & "; " & stText & ". That is USD " & FORMAT ( extra, "#,##0.00" )
-                            & " (" & FORMAT ( DIVIDE ( extra, cur ), "0.0%" ) & ") below the current price"
-                            & IF (
-                                qty > 0,
-                                ", or USD " & FORMAT ( qty * extra, "#,##0" ) & " a year on " & FORMAT ( qty, "#,##0" ) & " pcs.",
-                                "; this part has no 2027 volume."
-                            ),
-                    "China source, not cheaper",
-                        "The cheapest China source is " & vendor & " at USD " & FORMAT ( best, "#,##0.00" )
-                            & ", from " & fromText & "; " & stText
-                            & ". It is not below the current price, so the China simulation keeps the current price.",
-                    "No China vendor has a PO or an SAP scale price for this part, so the China simulation keeps the current price."
-                )
-            RETURN
-                curText & chinaText
-        )
-    MEASURE '_Measures'[PN Action Log] =
-        IF (
-            HASONEVALUE ( Part_Price[Part PN] ),
-            COALESCE ( SELECTEDVALUE ( Part_Price[Action Detail] ), "No action in the action log yet" )
-        )
-
-// Result 1: part numbers for 6 parts
 EVALUATE
-    ADDCOLUMNS (
-        FILTER (
-            VALUES ( Part_Price[Part PN] ),
-            Part_Price[Part PN] IN { 102677609, 103097667, 103155027, 103178908, 103254352, 103301912 }
-        ),
-        "PPX", [PN PPX],
-        "Current", [PN Current Price],
-        "Last PO", [PN Last PO Price],
-        "Best China", [PN Best China Price],
-        "Saving now %", [PN Saving Now %],
-        "Saving % best China", [PN Best Saving %],
-        "Extra per unit", [PN Extra Saving per Unit],
-        "Extra 2027", [PN Extra Saving 2027],
-        "Card text", [PN Best China Text]
-    )
-    ORDER BY Part_Price[Part PN]
+ADDCOLUMNS (
+    SUMMARIZE ( PPV_Details, PPV_Details[Year], PPV_Details[Month] ),
+    "PPV (all)", [@PPV Calc],
+    "Rebates", [@PPV Rebates],
+    "PPV excl Rebates", [@PPV Calc excl Rebates],
+    "997 rows", CALCULATE ( COUNTROWS ( PPV_Details ), CONTAINSSTRING ( PPV_Details[Item Text], "997 MTL GR 2750" ) ),
+    "SQL_Actual PPV",
+        VAR _y = FORMAT ( PPV_Details[Year], "0" )
+        VAR _m = FORMAT ( PPV_Details[Month], "0" )
+        RETURN
+            CALCULATE (
+                SUM ( 'SQL_Actual PPV'[#Actual PPV] ),
+                'SQL_Actual PPV'[DATA_SOURCE] = "PPV Details",
+                'SQL_Actual PPV'[FISCAL_YEAR] = _y,
+                'SQL_Actual PPV'[POSTING_PERIOD] = _m
+            )
+)
+ORDER BY PPV_Details[Year], PPV_Details[Month]
 
-// Result 2: unit price ladder for 103178908
 EVALUATE
-    CALCULATETABLE (
-        ADDCOLUMNS (
-            VALUES ( PN_Ladder[Sort] ),
-            "Point", CALCULATE ( SELECTEDVALUE ( PN_Ladder[Price Point] ) ),
-            "Price", [PN Ladder Price],
-            "Color", [PN Ladder Color],
-            "Saving vs PPX", [PN Ladder vs PPX %]
-        ),
-        Part_Price[Part PN] = 103178908
-    )
-    ORDER BY PN_Ladder[Sort]
-
-// Result 3: China vendors for 103178908
-EVALUATE
-    CALCULATETABLE (
-        FILTER (
-            ADDCOLUMNS (
-                VALUES ( China_Vendor[Vendor Name] ),
-                "Status", [PN CN Status],
-                "PO price", [PN CN PO Price],
-                "PO date", [PN CN PO Date],
-                "Scale price", [PN CN Scale Price],
-                "Tier", [PN CN Scale Tier],
-                "Lowest", [PN CN Offer],
-                "Saving vs current", [PN CN Saving vs Current %],
-                "Used", [PN CN Pick]
-            ),
-            NOT ISBLANK ( [Lowest] )
-        ),
-        Part_Price[Part PN] = 103178908
-    )
-    ORDER BY [Lowest]
-
-// Result 4: POs for 103254352
-EVALUATE
-    CALCULATETABLE (
-        FILTER (
-            ADDCOLUMNS (
-                SUMMARIZE ( PO_Lines, PO_Lines[PO Date], PO_Lines[PO Number] ),
-                "Vendor", [PN PO Vendor],
-                "Price", [PN PO Price],
-                "Qty", [PN PO Qty],
-                "Type", [PN PO Type],
-                "In current price", [PN PO In Price],
-                "Show", [PN PO Show]
-            ),
-            [Show] = 1
-        ),
-        Part_Price[Part PN] = 103254352
-    )
-    ORDER BY PO_Lines[PO Date] DESC, PO_Lines[PO Number] DESC
-
-// Result 5: where used for 103097667
-EVALUATE
-    CALCULATETABLE (
-        ADDCOLUMNS (
-            SUMMARIZE ( BOM_Line, BOM_Line[BOM Name] ),
-            "Qty per tool", [Qty per Tool Sum],
-            "Builds 2027", [PN BOM Builds 2027],
-            "Extra saving per tool", [PN Extra Saving per Tool]
-        ),
-        Part_Price[Part PN] = 103097667,
-        BOM_Header[In Scope] = "Y"
-    )
-    ORDER BY BOM_Line[BOM Name]
-
-// Result 6: texts for 3 parts
-EVALUATE
-    ADDCOLUMNS (
-        FILTER ( VALUES ( Part_Price[Part PN] ), Part_Price[Part PN] IN { 102677609, 103155027, 103301912 } ),
-        "Info", [PN Info],
-        "Why", [PN Why],
-        "Action log", [PN Action Log]
-    )
-    ORDER BY Part_Price[Part PN]
+SELECTCOLUMNS (
+    FILTER ( PPV_Details, RIGHT ( PPV_Details[Profit Center], 3 ) = "910" ),
+    "Year", PPV_Details[Year],
+    "Month", PPV_Details[Month],
+    "Profit Center", PPV_Details[Profit Center],
+    "Last Ref Doc", PPV_Details[Last Ref Doc],
+    "Item Text", PPV_Details[Item Text],
+    "Calc PPV", PPV_Details[Calc PPV]
+)
 ```
 
-**Result 1**（6 个零件，比例是小数，0.0257 就是 2.57%）
+按你昨天发来的数据，Result 1 应该是下面这样（如果已经有 12 月数据，会多一行）：
 
-| Part PN | PPX | Current | Last PO | Best China | Saving now % | Saving % best China | Extra per unit | Extra 2027 | Card text |
-|---|---|---|---|---|---|---|---|---|---|
-| 102677609 | 664.71 | 561.55 | 557.00 | （空） | 0.1552 | 0.1552 | 0.00 | 0.00 | No China source |
-| 103097667 | 359.21 | 418.29 | 33.60 | 33.60 | -0.1645 | 0.9065 | 384.69 | 627,820.92 | $33.60 |
-| 103155027 | 42,373.43 | 42,319.22 | 40,296.00 | 45,090.00 | 0.0013 | 0.0013 | 0.00 | 0.00 | $45,090.00 |
-| 103178908 | 6,215.58 | 6,004.92 | 6,225.00 | 4,794.00 | 0.0339 | 0.2287 | 1,210.92 | 71,444.34 | $4,794.00 |
-| 103254352 | 2,354.54 | 2,496.14 | 2,510.40 | 1,033.94 | -0.0601 | 0.5609 | 1,462.20 | 27,781.73 | $1,033.94 |
-| 103301912 | 5,579.06 | 5,435.67 | 5,413.50 | 2,975.34 | 0.0257 | 0.4667 | 2,460.33 | 46,746.30 | $2,975.34 |
+| Year | Month | PPV (all) | Rebates | PPV excl Rebates | 997 rows | SQL_Actual PPV |
+|---|---|---|---|---|---|---|
+| 2026 | 9 | 211,167.84 | 空 | 211,167.84 | 空 | 空 |
+| 2026 | 10 | 213,141.93 | 空 | 213,141.93 | 空 | 213,141.93 |
+| 2026 | 11 | 717,789.51 | 164,564.41 | 553,225.10 | 空 | 717,789.51 |
 
-**Result 2**（103178908 的价格阶梯）
+- **997 rows**：每个月都应该是空的。如果 11 月显示 1，说明第 1 步没生效。
+- **PPV (all) 和 SQL_Actual PPV**：两列相等，说明底部合计卡和上面的卡对得上。9 月那格是空的属于正常，9 月的合计取自 KE5Z Excel。
+- **Result 2**：应该只有两行，Profit Center 都是 8081066910，分别是 CN FOR REBATE-SEP26 7,366.02 和 KC 42 157,198.39。
 
-| Sort | Point | Price | Color | Saving vs PPX |
-|---|---|---|---|---|
-| 1 | PPX (30 Sep 2026) | 6,215.58 | #6F6D68 | 0.0000 |
-| 2 | Current price | 6,004.92 | #2A78D6 | 0.0339 |
-| 3 | Last PO price | 6,225.00 | #EB6834 | -0.0015 |
-| 4 | Best China price | 4,794.00 | #2A78D6 | 0.2287 |
+## 11 月页面上的变化
 
-**Result 3**（103178908 的中国 vendor）
+- **PPV 卡**：从 $486.67K 变成 $553.23K。997 那行是 -66,558.33，删掉后 PPV 变大。
+- **Rebates 卡**：还是 $164.56K。现在数据里 910 结尾的正好就是昨天那两行，所以这次数字没变。
+- **顶部 Current**：从 651.23K 变成 717.79K。PPV Analysis 页 11 月的 PPV 也会同样多出 66,558.33。
+- **Receipt**：不变，997 那行没有 Inventory Amt。
 
-| Vendor Name | Status | PO price | PO date | Scale price | Tier | Lowest | Saving vs current | Used |
-|---|---|---|---|---|---|---|---|---|
-| TIANJIN BINHAI REX LASER TECHNOLOGY | FA open | 4,989.00 | 3 Nov 2026 | 4,794.00 | 11 | 4,794.00 | 0.2017 | Cheapest: used |
-| ZHONGNAN EQUIPMENT COMPANY LTD | In production | 5,753.00 | 6 Sep 2026 | 5,753.00 | 11 | 5,753.00 | 0.0420 | （空） |
+另外两点：
+- 匹配不分大小写，但只认 "997 MTL GR 2750" 这串字。如果 finance 以后换了写法，这行就不会被删掉。
+- 7 到 9 月的数据来自 KE5Z Excel，本来就不含非 PO 行，我查过里面没有 997 的行，那部分不用改。
 
-**Result 4**（103254352 的 PO）
+我这边跑不了 Power BI。Power Query 代码用微软的解析器检查过，DAX 做了语法校验，引用的字段和 measure 都确认存在，数字是用你昨天那份文件的缓存数据重算的。所以最终以第 3 步的查询结果为准。
 
-| PO Date | PO Number | Vendor | Price | Qty | Type | In current price | Show |
-|---|---|---|---|---|---|---|---|
-| 24 Nov 2026 | 4540175705 | DONGGUAN POOWARD PRECISION | 1,092.15 | 1 | FA | No: vendor has an open FA | 1 |
-| 15 Jul 2026 | 4540075238 | WINCO TECHNOLOGIES PTE LT | 2,510.40 | 6 | Production | Yes | 1 |
-| 15 May 2026 | 4540026252 | WOO AND WOO PRECISION IND | 2,479.02 | 5 | Production | Yes | 1 |
-| 19 Mar 2025 | 4518013726 | WINCO TECHNOLOGIES PTE LT | 2,588.85 | 3 | Production | No: placed before Oct 2025 | 1 |
-
-**Result 5**（103097667 用在哪些 BOM）
-
-| BOM Name | Qty per tool | Builds 2027 | Extra saving per tool |
-|---|---|---|---|
-| iCruise CX G: TOP LVL,8.375/8.50/9.50 HS,6 3/4 iC CX-G (103323048) | 6 | 0 | 2,308.17 |
-| iCruise CX G: TOP LVL,8.375/8.50/9.50HS,30KSI,6 3/4 iC CX-G (103259800) | 6 | 1 | 2,308.17 |
-| iCruise CX: STEERING HEAD ASSY,8.375/8.500 HOLE SZ,8 (103401302) | 6 | 4 | 2,308.17 |
-| iCruise CX: TOP LVL ASSY,8.375/8.50/9.50 HOLE SZ,6 3 (103095302) | 6 | 21 | 2,308.17 |
-| iCruise J Cruise: TOP LVL,8.375/8.50/9.50 HS,6 3/4 jCRUISE (103176063) | 6 | 19 | 2,308.17 |
-
-**Result 6**（3 个零件的文字）
-
-102677609
-
-```text
-Info: Electronics > Others | Purch group R65 | 2027 qty 61 | in 3 BOMs
-Why: Current price USD 561.55 is the average of the last 3 POs (newest 6 Sep 2026). No China vendor has a PO or an SAP scale price for this part, so the China simulation keeps the current price.
-Action log: No action in the action log yet
-```
-
-103155027
-
-```text
-Info: Mechanical > Collars | Purch group N09 | Top 80% | 2027 qty 20 | in 3 BOMs
-Why: Current price USD 42,319.22 is the average of the last 3 POs (newest 3 Sep 2026). The cheapest China source is ZHONGNAN EQUIPMENT COMPANY LTD at USD 45,090.00, from its SAP scale price for 1+ pcs (order size 5 = 2027 qty 20 / 4); quote only: no PO for this part yet. It is not below the current price, so the China simulation keeps the current price.
-Action log: CAPEX 2027: SCHOELLER BLECKMANN ENERGY SERVICES, SCHOELLER-BLECKMANN VIETNAM CO LTD, ZHONGNAN EQUIPMENT COMPANY LTD (Done)
-Qualify Class 2++ from Fushun China Mill Instrument Collar: SCHOELLER-BLECKMANN VIETNAM CO LTD, ZHONGNAN EQUIPMENT COMPANY LTD (Open)
-```
-
-103301912
-
-```text
-Info: Mechanical > Housing | Purch group R87 | 2027 qty 19 | in 2 BOMs
-Why: Current price USD 5,435.67 is the average of the last 3 POs (newest 15 Sep 2026). The cheapest China source is IMPRO AEROTEK LIMITED at USD 2,975.34, from its SAP scale price for 4+ pcs (order size 5 = 2027 qty 19 / 4); quote only: no PO for this part yet. That is USD 2,460.33 (45.3%) below the current price, or USD 46,746 a year on 19 pcs.
-Action log: No action in the action log yet
-```
-
-## 第 4 部分：格式
-
-右边 Data 面板，在 `_Measures` 下面点度量值，上方 **Measure tools** 里设。
-
-| 度量值 | Format | 小数位 |
-|---|---|---|
-| PN PPX、PN Current Price、PN Ladder Price、PN CN PO Price、PN CN Scale Price、PN CN Offer、PN PO Price、PN Extra Saving per Tool | Currency，$ English (United States) | 2 |
-| PN Extra Saving 2027 | Currency，$ English (United States) | 0 |
-| PN Saving Now %、PN Best Saving %、PN Ladder vs PPX % | Percentage | 2 |
-| PN CN Saving vs Current % | Percentage | 1 |
-| PN CN PO Date | Custom `d mmm yyyy`（没有 Custom 就选 Date 里 14-Mar-2001 那种） | |
-| PN CN Scale Tier、PN PO Qty、PN BOM Builds 2027 | Whole number，打开千分位 | 0 |
-
-其他的（文字类的，和只给别的度量值用的）不用设。
-
-## 第 5 部分：建页面
-
-页面 1280 x 720，和其他页一样。位置和大小都在 Format > **General** > Properties 里填（Horizontal、Vertical、Width、Height）。
-
-| Visual | Horizontal | Vertical | Width | Height |
-|---|---|---|---|---|
-| 标题 | 0 | 0 | 1280 | 41 |
-| 零件号卡片 | 17 | 46 | 560 | 52 |
-| 零件信息卡片 | 585 | 46 | 675 | 52 |
-| KPI 卡片 | 0 | 100 | 1280 | 96 |
-| 解释表 | 17 | 198 | 1243 | 112 |
-| 价格阶梯 | 17 | 314 | 360 | 180 |
-| Where used | 17 | 498 | 360 | 214 |
-| China vendors 表 | 385 | 314 | 875 | 180 |
-| POs 表 | 385 | 498 | 875 | 214 |
-
-### 5.1 标题
-
-到 Best Price (China) 页，点最上面深色的标题，Ctrl+C；切到 PN Detail，Ctrl+V（位置不变）。双击标题，把文字改成 `iCruise 2027 Cost Reduction - PN Detail`。
-
-### 5.2 零件号和零件信息两张卡片
-
-1. 到 BOM Detail 页，点标题下面左边显示 BOM 名字的那张小卡片（Selected BOM），Ctrl+C；切到 PN Detail，Ctrl+V。
-2. 右边 Build visual 的 **Data**（新版叫 Values）里删掉 Selected BOM，拖入 `PN Selected`。按上面的表填位置。
-3. 再 Ctrl+V 一次，这一张同样删掉 Selected BOM，换成 `PN Info`，按表填位置；Format > Visual > Callout values > Values 的字号改成 10。
-
-### 5.3 KPI 卡片
-
-1. 到 Best Price (China) 页，点中间那一排 KPI 卡片，Ctrl+C；切到 PN Detail，Ctrl+V。
-2. **Data** 里删掉原来的 5 个字段，按顺序拖入下面 6 个，双击字段名改显示名：
-
-| 顺序 | 字段 | 显示名 |
-|---|---|---|
-| 1 | PN PPX | PPX (30 Sep 2026) |
-| 2 | PN Current Price | Current price |
-| 3 | PN Saving Now % | Saving % now |
-| 4 | PN Best China Text | Best China price |
-| 5 | PN Best Saving % | Saving % at best China price |
-| 6 | PN Extra Saving 2027 | Extra saving 2027 (China vs current) |
-
-3. Format > Visual > **Callout values** > Values > **Display units** 选 **None**（不然 $46,746 会显示成 $46.75K）。
-4. 按表填位置。
-
-### 5.4 解释表
-
-1. 点画布空白处，Visualizations 点 **Table**。Columns 拖入 `PN Why` 和 `PN Action Log`，双击改名 `Current price vs best China price` 和 `Action log`。
-2. 刷格式：到 Best Price (China) 页点下面的零件表，Home > **Format painter**，切回 PN Detail 点这张新表。
-3. Format > Visual > **Values** > Text wrap 打开；**Column headers** > Text wrap 打开；Format > General > **Title** 关掉。
-4. 按表填位置。拖动两列表头之间的竖线，让第一列大约占三分之二宽。
-
-### 5.5 价格阶梯
-
-1. 点空白处，Visualizations 点 **Clustered bar chart**。Y-axis 拖入 `PN_Ladder[Price Point]`，X-axis 拖入 `PN Ladder Price`，Tooltips 拖入 `PN Ladder vs PPX %`（双击改名 `Saving vs PPX`）。
-2. 图右上角 ... > **Sort axis** > **Price Point**；再 ... > Sort axis > **Sort ascending**（顺序是 PPX、Current、Last PO、Best China）。
-3. Format > Visual > **Bars** > Colors，点 Color 旁边的 **fx** > Format style 选 **Field value** > What field should we base this on 选 `PN Ladder Color` > OK。
-4. **Data labels** 打开，Display units 选 None，Value decimal places 填 2；X-axis 和 Y-axis 的 Title 关掉。
-5. Format > General > Title，Text 填 `Unit price (USD)`。按表填位置。
-
-### 5.6 China vendors 表
-
-1. 点空白处新建 **Table**，Columns 按顺序拖入，双击改名：
-
-| 字段 | 显示名 |
-|---|---|
-| China_Vendor[Vendor Name] | China vendor |
-| PN CN Status | Status |
-| PN CN PO Price | Latest PO price |
-| PN CN PO Date | PO date |
-| PN CN Scale Price | Scale price |
-| PN CN Scale Tier | Scale tier (pcs) |
-| PN CN Offer | Lowest price |
-| PN CN Saving vs Current % | Saving vs current |
-| PN CN Pick | In simulation |
-
-2. 用 Format painter 从 China 页零件表刷格式；Column headers > Text wrap 打开。
-3. Title 填 `China vendors with a price for this part (cheapest first)`；点表头 Lowest price，从低到高排。
-4. 按表填位置。
-
-没有中国价格的零件，这张表只剩表头，这是对的。
-
-### 5.7 POs 表
-
-1. 新建 **Table**，Columns 按顺序：
-
-| 字段 | 显示名 |
-|---|---|
-| PO_Lines[PO Date] | PO date |
-| PO_Lines[PO Number] | PO |
-| PN PO Vendor | Vendor |
-| PN PO Price | Unit price |
-| PN PO Qty | Qty |
-| PN PO Type | Type |
-| PN PO In Price | In current price |
-
-   如果 PO 显示成 Sum of PO Number，说明第 1 部分第 2 步没做：在 Columns 里点它右边的下拉箭头 > Don't summarize。
-2. Filters 面板 > **Filters on this visual**：把 `PN PO Show` 拖进来 > Show items when the value **is** `1` > **Apply filter**。（隐藏的是没有交货量、也没算进 current price 的 PO，大多是 ECC 转 S/4 时留下的重复单；算进 current price 的 PO 一张都不会被隐藏。）
-3. Format painter 刷格式；Title 填 `POs for this part (deliveries 2026 to 2027, newest first; Yes = in the current price)`；点表头 PO date，从新到旧排。
-4. 按表填位置。
-
-### 5.8 Where used
-
-1. 新建 **Table**，Columns：
-
-| 字段 | 显示名 |
-|---|---|
-| BOM_Line[BOM Name] | BOM |
-| Qty per Tool Sum | Qty per tool |
-| PN BOM Builds 2027 | Builds 2027 |
-| PN Extra Saving per Tool | Extra saving per tool |
-
-2. Filters on this visual：拖入 `BOM_Header[In Scope]`，只勾 **Y**。
-3. Format painter 刷格式；Values 和 Column headers 的 Text wrap 打开；Title 填 `Where used (in-scope BOMs)`；点表头 Extra saving per tool，从大到小排。
-4. 按表填位置。
-
-存盘。
-
-## 第 6 部分：Drill through 和 China 页标题
-
-1. PN Detail 页点画布空白处（不选任何 visual），Visualizations > Build visual 拉到最下面的 **Drill through**：Cross-report 关，**Keep all filters 关**，把 `Part_Price[Part PN]` 拖到 Add drill-through fields here。
-2. 页面左上角会多出一个返回按钮，拖到 (0, 0, 114, 40)，和 BOM Detail 一样的位置。
-3. 确认 PN Detail 还是隐藏页（右键页签，Hide page 前面是勾着的）。
-4. 到 Best Price (China) 页点零件表，Format > General > Title，Text 改成 `Parts in this BOM: best China price vs today (right-click a part > Drill through > PN Detail)`。
-5. 顺手：同一页的说明文字还写着 "SAP scale price at the 2027 volume"，模型现在已经按季度下单量取档，可以改成：
-
-```text
-Simulation: every part is bought 100% from its cheapest China source (latest PO price, or SAP scale price at the quarterly order size: 2027 volume / 4). Parts with no cheaper China source stay at today's price.
-```
-
-Keep all filters 一定要关：开着的话，从 China 页或 BOM Detail 钻进来会把那个 BOM 的筛选带过来，Where used 就只剩一个 BOM。
-
-## 第 7 部分：页面对数
-
-到 Best Price (China) 页，BOM 选 J Cruise（103176063），Commodity 不选。
-
-**(a) 右键零件表里 103301912 那一行 > Drill through > PN Detail**
-
-- 上方：`103301912  PRESS HSG,PI SONDE,718,iCRUISE CX-G`；`Mechanical > Housing | Purch group R87 | 2027 qty 19 | in 2 BOMs`
-- 卡片：$5,579.06；$5,435.67；2.57%；$2,975.34；46.67%；$46,746
-- 解释表：和 Result 6 里 103301912 那段一样；Action log 是 No action in the action log yet
-- 价格阶梯：5,579.06（灰）、5,435.67、5,413.50、2,975.34（都是蓝）
-- China vendors 2 行：IMPRO AEROTEK LIMITED（Quote only，没有 PO，Scale price 2,975.34，tier 4，Lowest 2,975.34，45.3%，Cheapest: used）；TURNXON PRECISION CO., LIMITED（In production，Latest PO 5,413.50，15 Sep 2026，Scale price 5,413.50，tier 5，Lowest 5,413.50，0.4%）
-- POs 7 行，最新的 3 行是 Yes：4540073675 TURNXON 5,413.50 x 5、4540044729 TURNXON 5,568.70 x 1、4540096343 TURNXON 5,413.50 x 1。(5 x 5,413.50 + 5,568.70 + 5,413.50) / 7 = 5,435.67，正好是 current price。另外 4 张标 No，其中 2 张是 Oct 2025 以前下的单（No: placed before Oct 2025）。
-- Where used 2 行：J Cruise（1、19、$2,460.33）和 CX G 103323048（1、0、$2,460.33）。J Cruise 的 $2,460.33 和 China 页这一行的 Extra Saving per Tool 一样。
-
-**(b) Ctrl+点返回按钮回到 China 页，右键 103178908 > Drill through > PN Detail**
-
-- 卡片：$6,215.58；$6,004.92；3.39%；$4,794.00；22.87%；$71,444
-- 价格阶梯：Last PO price 6,225.00 是橙色（比 PPX 高）
-- China vendors：TIANJIN BINHAI REX LASER TECHNOLOGY 一行同时有 FA PO 价 4,989.00（3 Nov 2026）和 scale price 4,794.00（11+ pcs），取低的 4,794.00，状态 FA open；ZHONGNAN 5,753.00，In production
-- POs 26 行：最新的是 Tianjin 的 FA PO 4540141867（FA，1 个，No: vendor has an open FA）；接下来 3 张 Yes：4540089608 SCHOELLER BLECKMANN ENERG 6,225.00 x 15、4518951377 KNUST SBD PTE LTD 6,158.00 x 5、4540034999 KNUST SBD PTE LTD 5,779.00 x 18，加权平均 6,004.92
-
-**(c) 103155027（collar，中国报价不便宜）**
-
-- 卡片：Best China price $45,090.00；Saving % at best China price 0.13%，和 Saving % now 一样；Extra saving $0
-- 价格阶梯：Best China price 是橙色（比 PPX 高）
-- China vendors 1 行：ZHONGNAN，Quote only，Scale price 45,090.00，tier 1，Saving vs current -6.5%，Cheapest: not below current
-- Action log 两行（CAPEX 2027 ... (Done) 和 Qualify Class 2++ ... (Open)）
-
-**(d) 103097667（上面第 3 条说的 Seed）**
-
-- 卡片：Saving % now -16.45%；Best China price $33.60；Extra saving 2027 $627,821
-- POs 最新一行就是 Seed 的 4540164978（33.60 x 150，Yes）
-
-对完存盘。之后可以正常 Refresh。
-
-## 可选：全模型自检（大约 1 分钟）
-
-想确认 34 个度量值在全部零件上都和 China 页的列一致，可以在 DAX query view 新开一个 tab 跑这一段（只读，不改模型）：
-
-```dax
-EVALUATE
-VAR pns =
-    FILTER (
-        VALUES ( Part_Price[Part PN] ),
-        NOT ISBLANK ( CALCULATE ( MAX ( Part_Price[Best China Price USD] ) ) )
-    )
-VAR t =
-    ADDCOLUMNS (
-        pns,
-        "@best", CALCULATE ( MAX ( Part_Price[Best China Price USD] ) ),
-        "@status", CALCULATE ( SELECTEDVALUE ( Part_Price[Best China Status] ) ),
-        "@lowest", CALCULATE ( MINX ( VALUES ( China_Vendor[Vendor Number] ), [PN CN Offer] ) ),
-        "@picks", CALCULATE ( COUNTROWS ( FILTER ( VALUES ( China_Vendor[Vendor Number] ), NOT ISBLANK ( [PN CN Pick] ) ) ) ),
-        "@pickStatus",
-            VAR vc = CALCULATE ( SELECTEDVALUE ( Part_Price[Best China Vendor No] ) )
-            RETURN CALCULATE ( [PN CN Status], China_Vendor[Vendor Number] = vc )
-    )
-RETURN
-    ROW (
-        "Parts with a China price", COUNTROWS ( t ),
-        "Lowest vendor row differs from Best China Price (must be 0)", COUNTROWS ( FILTER ( t, ABS ( [@lowest] - [@best] ) > 0.0001 ) ) + 0,
-        "Parts without exactly one Cheapest row (must be 0)", COUNTROWS ( FILTER ( t, [@picks] <> 1 ) ) + 0,
-        "Cheapest row status differs from Best China Status (must be 0)", COUNTROWS ( FILTER ( t, [@pickStatus] <> [@status] ) ) + 0
-    )
-```
-
-应该是：Parts with a China price **390**，后面三列都是 **0**。
-
-## 以后刷新和维护
-
-1. Home > Refresh 照常，度量值跟着数据变，页面不用动。
-2. 规则跟着现有的表走：中国 vendor 名单在 `China_Vendor`，一年下几次单在 `China_Settings[Orders per Year]`。改了以后这一页自动跟着变，解释里的 "order size 5 = 2027 qty 19 / 4" 也跟着变。
-3. 以后如果做 vendor 上限（上次 C 部分），Best Case Price 会变成第二家的价，这一页的卡片和每台多省会自动跟着变；但 China vendors 表的 "Cheapest: used" 和解释里的 vendor 还是最便宜的那家，到时候我再改这两个度量值。
-4. Scale price 的度量值和 China 页的列一样用 TODAY() 判断有效期；按现在的数据，15 May 2027 以前看都一样。
-
-## 我验证了什么，没验证什么
-
-- **DAX 没有在 Power BI 里跑过**，我这边没有能执行 DAX 的引擎，所以第 3 部分的对数一定要做。
-- **逻辑**：把 pbix 的 27 张表导出来，先用 Python 按文件里的 DAX 重算 Part_Price 的 11 个 China 计算列，1,074 个零件和文件里存的值全部一致；再按这 34 个度量值的写法逐行算，上面的对数都来自这份计算。全部零件上又查了 4 件事：(1) 有中国价的 390 个零件，vendor 表最低的一行都等于 Best China Price，只有一行标 Cheapest，状态和 Best China Status 一致；(2) 算进 current price 的 2,636 张 PO 都显示在 PO 表里；(3) 有 Last PO price 的 991 个零件，阶梯里的 Last PO 都等于 PO 表里最新的那一行 Yes；(4) 975 个零件的 Yes 行加权平均和 current price 对到分。
-- **语法和引用**：34 个度量值的表名、列名、度量值名都和模型对过，没有和现有的 132 个度量值重名；括号、VAR 和 RETURN 的配对、IF 和 SWITCH 的参数个数都检查过。
-- **页面步骤没有实际操作过**。字段名、现有 visual 的位置和格式是从 pbix 的布局文件里读出来的；菜单名字可能因 Power BI Desktop 的版本略有不同。
+昨天给 Drusilla 的消息里写的是 "Last Ref Doc starting with 3"，现在规则变了。要更新的话，我可以再写一句。
