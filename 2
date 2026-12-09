@@ -1,6 +1,22 @@
-#Aging Task =
-IF (
-    'SQL_Qnotes Tasks'[#Task Status] = "Completed",
-    BLANK (),
-    DATEDIFF ( 'SQL_Qnotes Tasks'[#Orig Created DT], TODAY (), DAY )
-)
+1. 开场（播放前）
+
+"Since the S/4HANA go-live, our old Excel macros no longer work. Setting up one quotation line in SAP takes about 130 clicks across five transactions, and the team handles about 3,000 lines a month. That is roughly 500 hours of manual entry every month. I built a tool called Tiger Material Setup to take over this work. Here is a short video."
+
+2. 播放视频
+3. 播放后讲三点
+
+第一，省多少
+
+"By our estimate, the monthly effort drops from about 500 hours to about 50. That is around 450 hours saved, 90 percent, and about 360,000 fewer clicks a month. It also means fewer manual entry errors."
+
+第二，安全可控
+
+"It does not bypass SAP. It runs in the user's own browser, with their own SAP login and authorizations. Data errors are caught in the tool before anything reaches SAP. Every value is read back before Save, and anything the tool is unsure about is not saved; it is flagged as 'check by hand'. Every run leaves a log, so it is fully traceable."
+
+第三，现状
+
+"It is built with Python and Playwright, and it is in a limited pilot now. It covers QI01, info records in ME11 and ME12, the source list in ME01, the MD04 memo, and the material master update through MDG. It has already run real quotations in production."
+
+4. 下一步
+
+"Next, I would like to extend the pilot to the rest of the team, and keep adding functions, such as the ZMMRP report download and the OA price update. I would appreciate your support for that. Happy to take any questions."
