@@ -1,31 +1,6 @@
-#Orig Created DT =
-VAR _nbr = 'SQL_Qnotes Tasks'[NTFCTN_NBR]
-VAR _own = 'SQL_Qnotes Tasks'[CREATED_DT]
-VAR _oldNbrs =
-    SELECTCOLUMNS (
-        FILTER (
-            'Custom_QN ECC to S4 Mapping',
-            'Custom_QN ECC to S4 Mapping'[New QN No] = _nbr
-        ),
-        "@Old", 'Custom_QN ECC to S4 Mapping'[Old QN No]
-    )
-VAR _eccOpenStart =
-    MINX (
-        FILTER (
-            -- 只取这三列，避免和 #Aging Task 形成循环依赖
-            ALL (
-                'SQL_Qnotes Tasks'[NTFCTN_NBR],
-                'SQL_Qnotes Tasks'[CREATED_DT],
-                'SQL_Qnotes Tasks'[CMPLTED_DT]
-            ),
-            'SQL_Qnotes Tasks'[NTFCTN_NBR] IN _oldNbrs
-                && ISBLANK ( 'SQL_Qnotes Tasks'[CMPLTED_DT] )
-        ),
-        'SQL_Qnotes Tasks'[CREATED_DT]
-    )
-RETURN
-    IF (
-        NOT ISBLANK ( _eccOpenStart ) && _eccOpenStart < _own,
-        _eccOpenStart,
-        _own
-    )
+#Aging Task =
+IF (
+    'SQL_Qnotes Tasks'[#Task Status] = "Completed",
+    BLANK (),
+    DATEDIFF ( 'SQL_Qnotes Tasks'[#Orig Created DT], TODAY (), DAY )
+)
