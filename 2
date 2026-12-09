@@ -1,106 +1,41 @@
-我先按新规则（Profit Center 以 910 结尾算 rebate，描述里有 997 MTL GR 2750 的整行剔除）重新核对数据，再改公式。
+讲的顺序和上周一样，数字都按这周的截图换好了。
 
-改两处就够了：rebate 规则只改 `@PPV Rebates` 这一个 measure，997 那行在 Power Query 里直接删掉。4 张卡片和 `@PPV Calc excl Rebates` 都不用动。
+## 讲稿（约 2 分半钟）
 
-997 放在 Power Query 里删，是因为删在源头的话，所有用到 PPV_Details 的地方都会一起少掉这行：PPV Analysis 页、顶部 Current，还有底部合计卡（它的 SQL_Actual PPV 部分就是读 PPV_Details 的）。
+**1. 开场** 【指右上绿色卡片】
 
-## 1. Power Query：删掉 997 那行
+Good morning everyone. Here's this week's price change update. High Priority is still at zero, so that's two weeks in a row.
 
-打开 PPV_Details 的 Advanced Editor，找到这一行：
+**2. 审批** 【指 By Strategic Sourcing Personnel 表】
 
-```
-    TextCleaned = Table.TransformColumns(Renamed, List.Transform(TextColumns, (c) => {c, CleanText, type nullable text})),
-```
+Approvals are moving. Requests waiting for approval went down from 27 last week to 15 this week. Travis has 14 and Aloysius has 1. Drusilla's list is fully cleared: she had 15 last week and she's off the list now. Thanks, Drusilla.
 
-在它下面加三行：
+【往下滚到 Normal 那段看一眼。上周那几条 BCM（PC-0002410/2414/2415）如果还在，现在应该是 34 天左右，可以补这一句】
+The BCM Electronics PCB assemblies from last week are still waiting for approval. They're now at about 34 days.
 
-```
-    // 5b. Lines whose Material Desc contains "997 MTL GR 2750" offset an earlier posting: removed, never counted
-    No997 = Table.SelectRows(TextCleaned, each
-        [Item Text] = null or not Text.Contains([Item Text], "997 MTL GR 2750", Comparer.OrdinalIgnoreCase)),
-```
+**3. 批完以后的跟进** 【指 SAP Pending Update】
 
-再往下几行找到 KeysCleaned，把里面的 `TextCleaned` 改成 `No997`：
+What's building up now is the step after approval. SAP Pending Update went from 14 to 22. These are auto-approved requests where the new price still needs to go into SAP. All 22 are with Travis, and most of them are Winova. The oldest are the Winova items from last week, which are now at 9 days.
 
-```
-    KeysCleaned = Table.TransformColumns(No997, List.Transform(KeyColumns, (c) => {c, TrimZeros, type nullable text})),
-```
+【指明细表里 Buyer 那格是空的行】
 
-改完 Close & Apply，再点一次 Home > Refresh 全量刷新。
+Umme Salma has already confirmed nine of hers on the buyer side. Those are the rows where the Buyer cell is blank, so they're only waiting for the SAP update.
 
-- export 里的 Material Desc 在模型里改名叫 Item Text，所以条件写在 Item Text 上。
-- `[Item Text] = null or` 这半句不能省。不加的话，描述为空的 7 行也会被一起删掉。
+【可选：如果 HASTE 的 ME12 自动化能批量改 pinfo，再提这句】
+Travis, if it helps, I can run these through the HASTE SAP automation in one batch.
 
-## 2. 改 `@PPV Rebates`
+【指 Buyer Pending，再指 By Buyer 表】
 
-在右侧 Data 里点开这个 measure，把公式整个换成下面这个：
+Buyer Pending went from 22 to 31. Harish has 17, Umme Salma 11, Dean 2 and Gaurav 1.
 
-```dax
-@PPV Rebates =
-CALCULATE (
-    SUM ( PPV_Details[Calc PPV] ),
-    KEEPFILTERS ( RIGHT ( PPV_Details[Profit Center], 3 ) = "910" )
-)
-```
+**4. 收尾**
 
-## 3. 在 DAX query view 里核对
+So I have two asks this week. Sourcing: for the auto-approved ones, please update the price in SAP and then click your link. Buyers: please amend the PO price and then click your link. If you've already made the change but haven't clicked yet, please click it, because the click is what takes the request off this list. That's all from me. Thanks.
 
-```dax
-EVALUATE
-ADDCOLUMNS (
-    SUMMARIZE ( PPV_Details, PPV_Details[Year], PPV_Details[Month] ),
-    "PPV (all)", [@PPV Calc],
-    "Rebates", [@PPV Rebates],
-    "PPV excl Rebates", [@PPV Calc excl Rebates],
-    "997 rows", CALCULATE ( COUNTROWS ( PPV_Details ), CONTAINSSTRING ( PPV_Details[Item Text], "997 MTL GR 2750" ) ),
-    "SQL_Actual PPV",
-        VAR _y = FORMAT ( PPV_Details[Year], "0" )
-        VAR _m = FORMAT ( PPV_Details[Month], "0" )
-        RETURN
-            CALCULATE (
-                SUM ( 'SQL_Actual PPV'[#Actual PPV] ),
-                'SQL_Actual PPV'[DATA_SOURCE] = "PPV Details",
-                'SQL_Actual PPV'[FISCAL_YEAR] = _y,
-                'SQL_Actual PPV'[POSTING_PERIOD] = _m
-            )
-)
-ORDER BY PPV_Details[Year], PPV_Details[Month]
+## 可能被问到的
 
-EVALUATE
-SELECTCOLUMNS (
-    FILTER ( PPV_Details, RIGHT ( PPV_Details[Profit Center], 3 ) = "910" ),
-    "Year", PPV_Details[Year],
-    "Month", PPV_Details[Month],
-    "Profit Center", PPV_Details[Profit Center],
-    "Last Ref Doc", PPV_Details[Last Ref Doc],
-    "Item Text", PPV_Details[Item Text],
-    "Calc PPV", PPV_Details[Calc PPV]
-)
-```
-
-按你昨天发来的数据，Result 1 应该是下面这样（如果已经有 12 月数据，会多一行）：
-
-| Year | Month | PPV (all) | Rebates | PPV excl Rebates | 997 rows | SQL_Actual PPV |
-|---|---|---|---|---|---|---|
-| 2026 | 9 | 211,167.84 | 空 | 211,167.84 | 空 | 空 |
-| 2026 | 10 | 213,141.93 | 空 | 213,141.93 | 空 | 213,141.93 |
-| 2026 | 11 | 717,789.51 | 164,564.41 | 553,225.10 | 空 | 717,789.51 |
-
-- **997 rows**：每个月都应该是空的。如果 11 月显示 1，说明第 1 步没生效。
-- **PPV (all) 和 SQL_Actual PPV**：两列相等，说明底部合计卡和上面的卡对得上。9 月那格是空的属于正常，9 月的合计取自 KE5Z Excel。
-- **Result 2**：应该只有两行，Profit Center 都是 8081066910，分别是 CN FOR REBATE-SEP26 7,366.02 和 KC 42 157,198.39。
-
-## 11 月页面上的变化
-
-- **PPV 卡**：从 $486.67K 变成 $553.23K。997 那行是 -66,558.33，删掉后 PPV 变大。
-- **Rebates 卡**：还是 $164.56K。现在数据里 910 结尾的正好就是昨天那两行，所以这次数字没变。
-- **顶部 Current**：从 651.23K 变成 717.79K。PPV Analysis 页 11 月的 PPV 也会同样多出 66,558.33。
-- **Receipt**：不变，997 那行没有 Inventory Amt。
-
-另外两点：
-- 匹配不分大小写，但只认 "997 MTL GR 2750" 这串字。如果 finance 以后换了写法，这行就不会被删掉。
-- 7 到 9 月的数据来自 KE5Z Excel，本来就不含非 PO 行，我查过里面没有 997 的行，那部分不用改。
-
-我这边跑不了 Power BI。Power Query 代码用微软的解析器检查过，DAX 做了语法校验，引用的字段和 measure 都确认存在，数字是用你昨天那份文件的缓存数据重算的。所以最终以第 3 步的查询结果为准。
-
-昨天给 Drusilla 的消息里写的是 "Last Ref Doc starting with 3"，现在规则变了。要更新的话，我可以再写一句。
+- **Why did SAP Pending go up?** New auto-approvals came in faster than they were cleared. There were 15 more on Travis's side this week, mostly Winova, while Drusilla's 7 from last week were cleared.
+- **What does a blank Buyer cell mean?** It means the buyer has already confirmed the PO change. The row stays on the list until sourcing confirms the SAP update.
+- **PC-0002649 has no PO, so why is it PO Pending?** There's no PO yet, so Dean will confirm once the PO is placed at the new price. （没有 PO 的请求会一直留在 Buyer Pending 里，会后可以想想要不要单独处理）
+- **Why is PDT blank for PC-0002651?** The PDT lookup didn't find that part number. I'll check it after the meeting. （照片里这个 PN 看着像 10276628，只有 8 位，可能填错了）
+- **I already updated SAP or the PO. Why is it still here?** It only comes off the list once you click the link in the email.
