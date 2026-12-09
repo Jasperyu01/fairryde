@@ -1,41 +1,31 @@
-讲的顺序和上周一样，数字都按这周的截图换好了。
-
-## 讲稿（约 2 分半钟）
-
-**1. 开场** 【指右上绿色卡片】
-
-Good morning everyone. Here's this week's price change update. High Priority is still at zero, so that's two weeks in a row.
-
-**2. 审批** 【指 By Strategic Sourcing Personnel 表】
-
-Approvals are moving. Requests waiting for approval went down from 27 last week to 15 this week. Travis has 14 and Aloysius has 1. Drusilla's list is fully cleared: she had 15 last week and she's off the list now. Thanks, Drusilla.
-
-【往下滚到 Normal 那段看一眼。上周那几条 BCM（PC-0002410/2414/2415）如果还在，现在应该是 34 天左右，可以补这一句】
-The BCM Electronics PCB assemblies from last week are still waiting for approval. They're now at about 34 days.
-
-**3. 批完以后的跟进** 【指 SAP Pending Update】
-
-What's building up now is the step after approval. SAP Pending Update went from 14 to 22. These are auto-approved requests where the new price still needs to go into SAP. All 22 are with Travis, and most of them are Winova. The oldest are the Winova items from last week, which are now at 9 days.
-
-【指明细表里 Buyer 那格是空的行】
-
-Umme Salma has already confirmed nine of hers on the buyer side. Those are the rows where the Buyer cell is blank, so they're only waiting for the SAP update.
-
-【可选：如果 HASTE 的 ME12 自动化能批量改 pinfo，再提这句】
-Travis, if it helps, I can run these through the HASTE SAP automation in one batch.
-
-【指 Buyer Pending，再指 By Buyer 表】
-
-Buyer Pending went from 22 to 31. Harish has 17, Umme Salma 11, Dean 2 and Gaurav 1.
-
-**4. 收尾**
-
-So I have two asks this week. Sourcing: for the auto-approved ones, please update the price in SAP and then click your link. Buyers: please amend the PO price and then click your link. If you've already made the change but haven't clicked yet, please click it, because the click is what takes the request off this list. That's all from me. Thanks.
-
-## 可能被问到的
-
-- **Why did SAP Pending go up?** New auto-approvals came in faster than they were cleared. There were 15 more on Travis's side this week, mostly Winova, while Drusilla's 7 from last week were cleared.
-- **What does a blank Buyer cell mean?** It means the buyer has already confirmed the PO change. The row stays on the list until sourcing confirms the SAP update.
-- **PC-0002649 has no PO, so why is it PO Pending?** There's no PO yet, so Dean will confirm once the PO is placed at the new price. （没有 PO 的请求会一直留在 Buyer Pending 里，会后可以想想要不要单独处理）
-- **Why is PDT blank for PC-0002651?** The PDT lookup didn't find that part number. I'll check it after the meeting. （照片里这个 PN 看着像 10276628，只有 8 位，可能填错了）
-- **I already updated SAP or the PO. Why is it still here?** It only comes off the list once you click the link in the email.
+#Orig Created DT =
+VAR _nbr = 'SQL_Qnotes Tasks'[NTFCTN_NBR]
+VAR _own = 'SQL_Qnotes Tasks'[CREATED_DT]
+VAR _oldNbrs =
+    SELECTCOLUMNS (
+        FILTER (
+            'Custom_QN ECC to S4 Mapping',
+            'Custom_QN ECC to S4 Mapping'[New QN No] = _nbr
+        ),
+        "@Old", 'Custom_QN ECC to S4 Mapping'[Old QN No]
+    )
+VAR _eccOpenStart =
+    MINX (
+        FILTER (
+            -- 只取这三列，避免和 #Aging Task 形成循环依赖
+            ALL (
+                'SQL_Qnotes Tasks'[NTFCTN_NBR],
+                'SQL_Qnotes Tasks'[CREATED_DT],
+                'SQL_Qnotes Tasks'[CMPLTED_DT]
+            ),
+            'SQL_Qnotes Tasks'[NTFCTN_NBR] IN _oldNbrs
+                && ISBLANK ( 'SQL_Qnotes Tasks'[CMPLTED_DT] )
+        ),
+        'SQL_Qnotes Tasks'[CREATED_DT]
+    )
+RETURN
+    IF (
+        NOT ISBLANK ( _eccOpenStart ) && _eccOpenStart < _own,
+        _eccOpenStart,
+        _own
+    )
