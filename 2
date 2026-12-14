@@ -1,1 +1,41 @@
-#"Changed Type" = Table.TransformColumnTypes(Source,{{"DAYSBLOCKED", Int64.Type}, {"DocNumber", Int64.Type}, {"PoNumber", Int64.Type}, {"POLineItem", Int64.Type}, {"Plant", Int64.Type}, {"PostedDate", type date}, {"InvoicedDate", type date}}),
+Hihi, some of the questions I got from AI.. can help with these?
+ 
+1. How many quotations do we process?
+2. What was the development cost? (In terms of hours spent?)
+3. Is this approved for use by IT/compliance?
+4. Can other plants use this?
+5. What are the plans to sustain this Macro?
+6. Where exactly is AI involved?
+7. Do employees need programming knowledge?
+8. What AI platform was used? (should be Copilot right?)
+9. What happens if incorrect quotations are uploaded?
+10. What happens if the macro fails halfway?
+ 
+Feel free to add in more!
+ 
+ 
+Zoe Liang Jingyi added Jiaqi Yu to the chat and shared chat history from the past day.
+
+ 
+basically the video will take care of everything.. just in case u need it
+ 
+#	Question	Proposed response
+1	How many quotations do we process?	Tiger processes approximately 3,000 quotation lines per month, equivalent to around 36,000 lines annually. These are SAP setup lines, not necessarily 3,000 separate supplier quotations. The estimate is based on current team workload.
+2	What was the development cost in hours?	The automation was developed internally, minimizing the need for external development resources. The estimated operational benefit is 450 hours saved monthly, reducing manual processing time from approximately 500 to 50 hours.
+
+Prior to S/4HANA, Tiger was already using macros to automate certain procurement activities. The current solution builds on that experience, with additional development required to support the new SAP S/4HANA environment.
+3	Is it approved by IT/compliance?	The solution operates using existing SAP user authorizations, with controlled script access and execution logs. However, formal IT and compliance approval has not yet been confirmed. The solution remains in a limited pilot, pending any required governance
+ review before wider deployment.
+4	Can other plants use this?	The automation concept is not new to Tiger, as we were already using macros before S/4HANA. The current Python and Playwright solution could potentially be replicated at other plants, subject to their SAP configurations, processes and IT requirements.
+5	What are the plans to sustain this macro?	We have experience maintaining macros from our pre-S/4HANA environment. Going forward, we intend to strengthen sustainability through version control, documentation, designated ownership and periodic testing following SAP changes.
+6	Where exactly is AI involved?	Before S/4HANA, we were already using traditional macros to automate repetitive activities.
+
+The key difference today is that AI-assisted coding helps accelerate the development, modification and troubleshooting of automation scripts, while Python and Playwright execute predefined SAP transactions.
+7	Do employees need programming knowledge?	No. End users work through a controlled interface and Excel quotation template. Programming knowledge is required only for technical maintenance, enhancements and troubleshooting.
+8	What AI platform was used? Copilot?	The confirmed execution technologies are Python and Playwright.
+9	What happens if incorrect quotations are uploaded?	The tool performs row-level validation before opening SAP and reads back entered information before saving. However, it cannot independently establish whether commercially incorrect supplier prices are valid. Procurement remains responsible for verifying
+ the quotation against the supplier's approved commercial terms.
+10	What happens if the macro fails halfway?	The solution records processing results in the Excel workbook and maintains execution logs. Users should identify completed and failed transactions, reconcile the SAP records and restart only the outstanding steps. Recovery and duplicate-prevention behavior
+ should be validated before full deployment.
+ 
+ 
