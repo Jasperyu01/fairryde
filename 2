@@ -1,2 +1,2 @@
-HeaderPos = List.PositionOf(List.Transform(Table.ToRows(Table.FirstN(#"Vendors-Buyers-Allocation-NEW_Sheet", 20)), each List.Contains(_, "Vendor Code")), true),
-#"Promoted Headers1" = Table.PromoteHeaders(Table.Skip(#"Vendors-Buyers-Allocation-NEW_Sheet", HeaderPos), [PromoteAllScalars=true]),
+HeaderPos = List.PositionOf(List.Transform(Table.ToRows(Table.FirstN(Sheet, 20)), each List.Contains(_, "Initial PGrp")), true),
+Promote2 = Table.PromoteHeaders(Table.Skip(Sheet, HeaderPos), [PromoteAllScalars=true]),
