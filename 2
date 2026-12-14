@@ -1,2 +1,1 @@
-#"Filled Blanks" = Table.ReplaceValue(#"Changed Type1", null, "Not-assigned", Replacer.ReplaceValue, {"Tactical Team", "Strategic Team", "ACCN Pgp", "ACCN Buyer Name", "HAL ID_2"}),
-#"Filtered Rows1" = Table.SelectRows(#"Filled Blanks", each true),
+ #"Changed Type" = Table.TransformColumnTypes(Source,{{"DocNumber", Int64.Type}, {"PoNumber", Int64.Type}, {"POLineItem", Int64.Type}, {"Plant", Int64.Type}, {"PostedDate", type date}, {"InvoicedDate", type date}}),
