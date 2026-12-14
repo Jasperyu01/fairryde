@@ -1,1 +1,2 @@
-#"Removed Columns" = Table.SelectColumns(Source,{"ACCN Buyer Name", "ACCN Pgp"}),
+#"Filled Blanks" = Table.ReplaceValue(#"Changed Type1", null, "Not-assigned", Replacer.ReplaceValue, {"Tactical Team", "Strategic Team", "ACCN Pgp", "ACCN Buyer Name", "HAL ID_2"}),
+#"Filtered Rows1" = Table.SelectRows(#"Filled Blanks", each true),
