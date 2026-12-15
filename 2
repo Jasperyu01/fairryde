@@ -1,11 +1,1842 @@
-Hi Zoe, adding to 2, 6 and 8:
+drusilla给我这些意见，修改powerbi的，我给你现在我们的样子，你认真思考可以怎么修改！确保完美交付，认真思考
 
-2. Development cost: about [X] hours by one in-house developer (me), with no external cost. Without AI, a build of this size (20,000+ lines of code) would take a professional developer an estimated 7 months.
+我先把现有 pbix 的模型、度量值和页面布局拆开看清楚，再对照 Drusilla 的每条意见出修改方案。
 
-6. Where AI is involved: as a development accelerator, not in execution.
-- Business rules and boundary conditions: I first spent time abstracting our scattered business logic into standardized data structures and a state machine, then used AI tools to quickly complete the underlying code.
-- AI-assisted development workflow: AI generated the base components and boilerplate code, while I focused mainly on system integration, interface integration and debugging, permission validation, and compatibility with our internal environment.
-- Code review and boundary testing: I used AI to improve efficiency, but performed strict code review and boundary testing on all generated code, identifying and fixing several potential concurrency and data consistency risks.
-- Reusable model: through this project, I developed an AI collaborative development model tailored to our business scenarios (prompt templates and validation standards). The team can reuse it directly for similar lightweight tools, improving overall delivery efficiency by [X]x.
+方案和数字都算好了，下面先画一张改完后 Overview 的预览图（数字是你这个 pbix 里的真实数据）。
 
-8. AI platform: Claude Code (an AI coding assistant in VS Code), used for writing code only. No AI runs inside the tool itself.
+方案定了，上面的预览图是改完后的 Overview，数字是你这个文件里的真实数据：current PPV 4.11%，2027 forecast 8.02%，2028 再加 2.14%，cumulative annualized 10.16%。完整步骤在下面，同一份也存进了 Project（claude/iCruise_PBI_v9_forecast_roadmap_guide.md）。
+
+先知道三件事：
+
+Forecast 不用任何人手填就能出数。 用的是模型里已有的 Best China Price，按最便宜那家中国 vendor 走到哪一步（已量产、FA 中、只有报价）分到 2027 和 2028。
+有两处是我替 Drusilla 做的判断，动手前最好先跟她对一下：KPI 口径（2027 含 current PPV，2028 是增量），以及 forecast 的底是 100% 用最便宜的中国来源，就是 Zoe 说偏高的那个数。
+DAX 和 M 我这边跑不了。 逻辑是用 Python 在你的数据上逐 PN 重算过的，每一步都有对数，对不上就停。
+iCruise PBI v9：Overview 加 2027 / 2028 forecast、action timeline 和 action summary
+
+在 iCruise_2027_Cost_Reduction2.pbix（14 Dec 2026 13:28 刷新的版本）上改。换 1 个查询（Actions）、新建 3 张小表、Part_Price 加 6 个计算列、加 19 个度量值；Overview 改 1 个 visual、新建 2 个、挪走 3 个；把隐藏的空页 Actions 启用成 Action Roadmap。大约 60 到 90 分钟。
+
+Drusilla 的意见怎么落地
+Drusilla 的批注	改法	位置
+Keep PPX 2027 and current PPV	保留。PPV % 和 Cost 2027 Now 变成这两张卡下面的小字	第一排卡片
+Add 2027 forecast savings % / 2028 forecast savings % / cumulative annualized savings %	3 张新卡，卡下面的小字是对应的金额	第一排卡片
+Keep your existing cost-per-tool analysis	不动	中间左
+Replace or supplement the monthly savings chart with an (action timeline) comparing 2027 and 2028。她这句 an 后面漏了一个词，按 mock 的标题补的	新建 Action timeline 矩阵：5 个 initiative 一行一个，列是 2027 H1 / H2、2028 H1 / H2，带每年小计和合计。月度图不删，挪到 Action Roadmap 页	中间右
+Keep savings by commodity	不动（只加宽一点对齐）	左下
+Add an action summary: actions completing in 2027 / 2028, expected savings ($), (%)	新建 Action summary 矩阵：Short term · 2027 和 Long term · 2028 两组，每组下面是 initiative、状态、零件数、金额、百分比	右下
+Mock 里的 View full action log	一个按钮，跳到 Action Roadmap 页。Next steps 表、每个 PN 的 forecast 明细、open action 清单都在那一页	右下角按钮 + 新页
+口径
+
+三个新 KPI（分母都是 PPX 2027，$71.21M；都是全年口径，按 2027 年用量算）：
+
+2027 forecast savings % = current PPV + 2027 年完成的 action 的 expected saving。
+2028 forecast savings % = 2028 年完成的 action 新增的 expected saving（增量，卡片上带加号）。
+Cumulative annualized savings % = 上面两个相加，也就是所有 action 都落地以后的全年节省。
+
+依据是 Drusilla 自己的 mock：5 个 initiative 的 0.70% + 0.61% + 0.80% + 0.85% + 0.55% 正好等于 3.51%，其中蓝色（2027）包含已经 Completed 的 Supplier price negotiation，绿色（2028）是另外加的。
+
+Expected saving 从哪来：每个 PN 的 expected saving = 2027 用量 ×（现价 − Best China Price），只算比现价便宜、2027 年有用量的 PN。再按 Part_Price[Best China Status] 分到 initiative 和时间：
+
+Initiative（沿用 mock 的名字）	数据上是什么	状态	落在	Parts	Expected saving	% of PPX
+Supplier price negotiation	已经在 PO 价格里（last 3 PO 对 PPX），就是 current PPV	Completed	2027 H1		$2,928,132	4.11%
+Scale price / volume allocation	最便宜的中国 vendor 已经在量产，但现价（last 3 PO 加权均价）还更高：把量转过去	In progress	2027 H1	89	$1,123,335	1.58%
+Alternative supplier qualification	更便宜的中国 vendor 的 FA 还开着（58 个）或刚收完（10 个）	Qualification pending	2027 H1：62 个；2027 H2：6 个	68	$1,662,728	2.33%
+Supplier transition / localization	只有中国报价，FA 还没下	Planned	2028 H1	84	$1,521,012	2.14%
+Design / process cost reduction	action log 里 Lever = Design or spec change 的 open action（25 行）	Planned	按 Due Date		还没量化	
+
+结果（All PNs，按文件里现在的数据）：
+
+	金额	% of PPX 2027
+PPX 2027	$71,209,142	
+Current PPV	$2,928,132	4.11%
+2027 forecast	$5,714,194	8.02%
+2028 forecast（新增）	$1,521,012	2.14%
+Cumulative annualized	$7,235,206	10.16%
+
+其他规则：
+
+FA open 的完成时间 = 这家 vendor 这个 PN 的 open FA PO（S2FA）最晚一个 Delivery Date + 90 天。现在 58 个 FA 的到货日在 2 Dec 2026 到 20 Jul 2027 之间，所以 52 个落在 2027 H1，6 个落在 2027 H2。In production 和 FA done 默认 2027 H1，Quote only 默认 2028 H1。这些默认值都在 Fcst_Stage 表里，可以改。
+手填优先：Excel 的 Actions 表新加一列 Expected Saving USD（可以以后再加）。Open action 填了数的：PN 在模型里，就替换掉这个 PN 自动算的数；PN 不在模型里，直接加进合计。Initiative 取这一行的 Lever，时间取 Due Date。Design / process 那 25 行就是靠这一列量化。
+自己会更新：以后中国 vendor 的量产 PO 进了 last 3 PO，现价下降，这部分 saving 自动从 forecast 变成 current PPV，cumulative 不变。
+KPI 卡跟 PN Scope 和 Commodity 走；点 timeline 或 summary 里的某一行，卡片不变。
+要跟 Drusilla 确认的 5 点
+KPI 口径：2027 含 current PPV、2028 是增量、cumulative 是两者之和，全年口径。她如果要 2027 也只算增量（3.91%），改 1 个度量值；如果要按月份折算当年实际能拿到的数，需要每个 action 的起效月份，是另一版。
+Forecast 的底是 100% 用最便宜的中国来源，和 Best Price (China) 页同一套价格，所以 cumulative 10.16% 就是那一页全零件口径的数。Zoe 7 Dec 说过这个数偏高、不好解释。这一版把它按落地程度拆开了：已量产 1.58 个点，FA 中 2.33 个点，只有报价 2.14 个点。如果 Quote only 不该算，cumulative 就是 8.02%；也可以给每个阶段乘一个折扣系数，要的话我加。
+FA 到货后 90 天算完成，是我定的假设。
+Design / process 的 25 个 open action 没有 expected saving，其中 12 行的 PN 不在模型里（Pads、FKM、Flanged Bushings 这些），只能由 owner 给一个年化金额。33 个 open action 里 29 个没有 Due Date，全部没有 Status。
+2028 的百分比用的是 2027 年的用量和 PPX。模型里没有 2028 的 build plan。
+改完以后多了什么
+对象	类型	作用
+Actions[Expected Saving USD]、[In Model]、[Initiative]、[Fcst Period]	查询里加的列	手填金额、PN 在不在模型里、Lever 映射成 initiative、Due Date 映射成半年
+Fcst_Stage	计算表（4 行）	中国 vendor 的阶段对应哪个 initiative、默认落在哪个半年、FA 后几天算完成
+Roadmap	计算表（5 行）	5 个 initiative 的名字、状态、说明、顺序
+Roadmap_Period	计算表（4 行）	2027 H1 到 2028 H2，对应的年和 horizon
+Part_Price 的 6 个 Fcst 列	计算列	每个 PN 的 forecast：阶段、金额、FA 到货日、initiative、落在哪个半年
+19 个度量值（_Measures）	度量值	3 个 KPI（金额和百分比）、timeline 和 summary 用的值、颜色、状态
+Action Roadmap	页面	明细和挪过来的 visual
+
+现有的度量值、关系、其他页面都不动。三张新表不建关系。
+
+第 0 部分：备份
+File > Save as，存成 iCruise_2027_Cost_Reduction9.pbix，在副本上改。
+做完第 10 部分之前不要点 Refresh。 下面的对数都是按这个文件现在存的数据算的。第 2 部分的 Close & Apply 只会重读 Actions 和 Action_Summary，不影响对数。
+第 1 部分：Excel 加一列（可以以后再做）
+
+不做这一步，下面所有步骤照样能做，数字都是自动算的那部分。
+
+打开 iCruise_CR_PBI_Input_v25.xlsx 的 Actions 表（tbl_Actions），在表的最右边紧挨着最后一列输入表头 Expected Saving USD。然后只给 open 的 action 填：
+
+列	怎么填
+Expected Saving USD	这个 action 做成以后一年省多少美元（按 2027 用量）。不知道就留空
+Due Date	预计完成日期。空着的按 2028 H2 算
+Lever	现有的三个值照旧；也可以直接写 5 个 initiative 的名字之一。空着的按 Supplier price negotiation 算
+Status	做完写 Done，取消写 Canceled，这两种不算进 forecast
+
+同一个 PN 有多行都填了金额，会相加。存盘，关掉。
+
+第 2 部分：替换 Actions 查询
+
+Home > Transform data，左边点 Actions，Home > Advanced Editor，全选删掉，粘贴下面整段，Done。
+
+powerquery
+let
+    Raw = Src{[Item = "tbl_Actions", Kind = "Table"]}[Data],
+    NoEmptyText = Table.ReplaceValue(Raw, "", null, Replacer.ReplaceValue, Table.ColumnNames(Raw)),
+    // Expected Saving USD is a new, optional input column: the query works whether or not Excel has it yet
+    WithExp = if Table.HasColumns(NoEmptyText, "Expected Saving USD") then NoEmptyText
+        else Table.AddColumn(NoEmptyText, "Expected Saving USD", each null),
+    Typed = Table.TransformColumnTypes(WithExp, {
+            {"Action ID", type text},
+            {"Part PN", Int64.Type},
+            {"BOM PN", Int64.Type},
+            {"Vendor Code", type text},
+            {"Vendor Name", type text},
+            {"Lever", type text},
+            {"Action", type text},
+            {"Owner", type text},
+            {"Start Date", type date},
+            {"Due Date", type date},
+            {"Status", type text},
+            {"Next Step", type text},
+            {"Last Updated", type date},
+            {"Updated By", type text},
+            {"Comments", type text},
+            {"Expected Saving USD", type number}
+        }),
+    NoExample = Table.SelectRows(Typed, each [#"Action ID"] <> "EXAMPLE" and [#"Action"] <> null),
+    AddOpen = Table.AddColumn(NoExample, "Is Open",
+        each if List.Contains({"Done", "Canceled"}, [#"Status"]) then "N" else "Y", type text),
+    // ----- forecast helpers (v9) -----
+    ModelPNs = List.Buffer(PN_List[#"Part PN"]),
+    AddInModel = Table.AddColumn(AddOpen, "In Model",
+        each if [#"Part PN"] <> null and List.Contains(ModelPNs, [#"Part PN"]) then "Y" else "N", type text),
+    Five = {"Supplier price negotiation", "Scale price / volume allocation", "Alternative supplier qualification",
+            "Supplier transition / localization", "Design / process cost reduction"},
+    AddInitiative = Table.AddColumn(AddInModel, "Initiative",
+        each if [Lever] = "Price negotiation" then Five{0}
+            else if [Lever] = "RFQ or re-quote" then Five{2}
+            else if [Lever] = "Design or spec change" then Five{4}
+            else if [Lever] <> null and List.Contains(Five, [Lever]) then [Lever]
+            else Five{0}, type text),
+    AddPeriod = Table.AddColumn(AddInitiative, "Fcst Period",
+        each if [#"Due Date"] = null then "2028 H2"
+            else if [#"Due Date"] < #date(2027, 7, 1) then "2027 H1"
+            else if [#"Due Date"] < #date(2028, 1, 1) then "2027 H2"
+            else if [#"Due Date"] < #date(2028, 7, 1) then "2028 H1"
+            else "2028 H2", type text)
+in
+    AddPeriod
+
+预览里最右边应该多出 4 列：Expected Saving USD、In Model、Initiative、Fcst Period。没有报错就 Close & Apply。PN_List 是现有的查询，不用动。
+
+第 3 部分：新建 3 张小表
+
+Table view，Home > New table，把公式栏里的内容全删掉，粘贴整段，回车。做 3 次。
+
+dax
+Fcst_Stage =
+DATATABLE (
+    "Stage", STRING,
+    "Initiative", STRING,
+    "Default Period", STRING,
+    "Days After FA", INTEGER,
+    "Sort", INTEGER,
+    {
+        { "In production", "Scale price / volume allocation", "2027 H1", 0, 1 },
+        { "FA done", "Alternative supplier qualification", "2027 H1", 0, 2 },
+        { "FA open", "Alternative supplier qualification", "2027 H2", 90, 3 },
+        { "Quote only", "Supplier transition / localization", "2028 H1", 0, 4 }
+    }
+)
+dax
+Roadmap =
+DATATABLE (
+    "Initiative", STRING,
+    "Status", STRING,
+    "Basis", STRING,
+    "Sort", INTEGER,
+    {
+        { "Supplier price negotiation", "Completed", "Already in PO prices: last 3 POs vs PPX", 1 },
+        { "Scale price / volume allocation", "In progress", "Cheaper China vendor already in production: move volume to it", 2 },
+        { "Alternative supplier qualification", "Qualification pending", "FA with a cheaper China vendor, open or just received", 3 },
+        { "Supplier transition / localization", "Planned", "China quote on file, FA not placed yet", 4 },
+        { "Design / process cost reduction", "Planned", "Design or spec changes in the action log", 5 }
+    }
+)
+dax
+Roadmap_Period =
+DATATABLE (
+    "Period", STRING,
+    "Year", STRING,
+    "Horizon", STRING,
+    "Sort", INTEGER,
+    {
+        { "2027 H1", "2027", "Short term · 2027", 1 },
+        { "2027 H2", "2027", "Short term · 2027", 2 },
+        { "2028 H1", "2028", "Long term · 2028", 3 },
+        { "2028 H2", "2028", "Long term · 2028", 4 }
+    }
+)
+
+然后设两个排序（不设的话 initiative 会按字母排，Long term 会排在 Short term 前面）：
+
+点 Roadmap 的 Initiative 列，Column tools > Sort by column > Sort。
+点 Roadmap_Period 的 Horizon 列，Column tools > Sort by column > Year。
+
+Fcst_Stage 里 FA open 的 Default Period（2027 H2）只在找不到 FA 到货日时才用。
+
+第 4 部分：Part_Price 加 6 个计算列
+
+Table view，点 Part_Price，Table tools > New column，把公式栏里的 Column = 全删掉，粘贴整段，回车。按 4.1 到 4.6 的顺序建，后面的列要用前面的列。出现红色报错就停下来，把报错发我。
+
+4.1 Fcst Manual Saving USD
+dax
+Fcst Manual Saving USD =
+VAR pn = Part_Price[Part PN]
+RETURN
+    SUMX (
+        FILTER ( Actions, Actions[Part PN] = pn && Actions[Is Open] = "Y" ),
+        Actions[Expected Saving USD]
+    )
+4.2 Fcst Stage
+dax
+Fcst Stage =
+SWITCH (
+    TRUE (),
+    NOT ISBLANK ( Part_Price[Fcst Manual Saving USD] ), "Action log",
+    Part_Price[Best Case Basis] = "Cheaper China source" && Part_Price[Ann Qty 2027] > 0, Part_Price[Best China Status]
+)
+4.3 Ann Fcst Saving USD
+dax
+Ann Fcst Saving USD =
+SWITCH (
+    TRUE (),
+    Part_Price[Fcst Stage] = "Action log", Part_Price[Fcst Manual Saving USD],
+    NOT ISBLANK ( Part_Price[Fcst Stage] ),
+        Part_Price[Ann Qty 2027] * ( Part_Price[Current Price USD] - Part_Price[Best China Price USD] )
+)
+4.4 Fcst FA Delivery
+dax
+Fcst FA Delivery =
+VAR pn = Part_Price[Part PN]
+VAR vc = Part_Price[Best China Vendor No]
+RETURN
+    IF (
+        Part_Price[Fcst Stage] = "FA open",
+        MAXX (
+            FILTER (
+                Open_PO,
+                Open_PO[Part PN] = pn
+                    && Open_PO[Vendor Number] = vc
+                    && Open_PO[Storage Location] = "S2FA"
+            ),
+            Open_PO[Delivery Date]
+        )
+    )
+4.5 Fcst Initiative
+dax
+Fcst Initiative =
+VAR stage = Part_Price[Fcst Stage]
+VAR pn = Part_Price[Part PN]
+RETURN
+    SWITCH (
+        TRUE (),
+        ISBLANK ( stage ), BLANK (),
+        stage = "Action log",
+            MAXX (
+                TOPN (
+                    1,
+                    FILTER (
+                        Actions,
+                        Actions[Part PN] = pn
+                            && Actions[Is Open] = "Y"
+                            && NOT ISBLANK ( Actions[Expected Saving USD] )
+                    ),
+                    Actions[Expected Saving USD], DESC,
+                    Actions[Action ID], ASC
+                ),
+                Actions[Initiative]
+            ),
+        LOOKUPVALUE ( Fcst_Stage[Initiative], Fcst_Stage[Stage], stage )
+    )
+4.6 Fcst Period
+dax
+Fcst Period =
+VAR stage = Part_Price[Fcst Stage]
+VAR pn = Part_Price[Part PN]
+VAR fa = Part_Price[Fcst FA Delivery]
+VAR lead = LOOKUPVALUE ( Fcst_Stage[Days After FA], Fcst_Stage[Stage], "FA open" )
+VAR done = IF ( NOT ISBLANK ( fa ), fa + lead )
+RETURN
+    SWITCH (
+        TRUE (),
+        ISBLANK ( stage ), BLANK (),
+        stage = "Action log",
+            MAXX (
+                TOPN (
+                    1,
+                    FILTER (
+                        Actions,
+                        Actions[Part PN] = pn
+                            && Actions[Is Open] = "Y"
+                            && NOT ISBLANK ( Actions[Expected Saving USD] )
+                    ),
+                    Actions[Expected Saving USD], DESC,
+                    Actions[Action ID], ASC
+                ),
+                Actions[Fcst Period]
+            ),
+        stage = "FA open" && NOT ISBLANK ( done ),
+            SWITCH (
+                TRUE (),
+                done < DATE ( 2027, 7, 1 ), "2027 H1",
+                done < DATE ( 2028, 1, 1 ), "2027 H2",
+                done < DATE ( 2028, 7, 1 ), "2028 H1",
+                "2028 H2"
+            ),
+        LOOKUPVALUE ( Fcst_Stage[Default Period], Fcst_Stage[Stage], stage )
+    )
+
+建完以后：Ann Fcst Saving USD 和 Fcst Manual Saving USD 的 Format 选 Currency（$ English (United States)），小数 0 位；Fcst FA Delivery 的 Format 选一个短日期格式。
+
+第 5 部分：对数（查询和列）
+
+DAX query view，新开一个 tab，粘贴，Run。
+
+dax
+EVALUATE
+    ROW (
+        "Action rows", COUNTROWS ( Actions ),
+        "Open actions", COUNTROWS ( FILTER ( Actions, Actions[Is Open] = "Y" ) ),
+        "Open, part in model", COUNTROWS ( FILTER ( Actions, Actions[Is Open] = "Y" && Actions[In Model] = "Y" ) ),
+        "Parts with a forecast", COUNTROWS ( FILTER ( Part_Price, NOT ISBLANK ( Part_Price[Fcst Stage] ) ) ),
+        "Forecast saving", SUM ( Part_Price[Ann Fcst Saving USD] )
+    )
+
+EVALUATE
+    SUMMARIZECOLUMNS (
+        Actions[Is Open],
+        Actions[Initiative],
+        Actions[Fcst Period],
+        "Rows", COUNTROWS ( Actions )
+    )
+    ORDER BY Actions[Is Open], Actions[Initiative], Actions[Fcst Period]
+
+EVALUATE
+    SUMMARIZECOLUMNS (
+        Part_Price[Fcst Initiative],
+        Part_Price[Fcst Stage],
+        Part_Price[Fcst Period],
+        "Parts", COUNTROWS ( Part_Price ),
+        "Saving", SUM ( Part_Price[Ann Fcst Saving USD] )
+    )
+    ORDER BY Part_Price[Fcst Initiative], Part_Price[Fcst Stage], Part_Price[Fcst Period]
+
+EVALUATE
+    TOPN (
+        5,
+        SELECTCOLUMNS (
+            FILTER ( Part_Price, NOT ISBLANK ( Part_Price[Fcst Stage] ) ),
+            "Part PN", Part_Price[Part PN],
+            "Stage", Part_Price[Fcst Stage],
+            "Vendor", Part_Price[Best China Vendor],
+            "Current price", Part_Price[Current Price USD],
+            "Best China price", Part_Price[Best China Price USD],
+            "FA delivery", Part_Price[Fcst FA Delivery],
+            "Period", Part_Price[Fcst Period],
+            "Saving", Part_Price[Ann Fcst Saving USD]
+        ),
+        [Saving], DESC
+    )
+    ORDER BY [Saving] DESC
+
+Result 1
+
+列	应该是
+Action rows	266
+Open actions	33
+Open, part in model	20
+Parts with a forecast	241
+Forecast saving	4,307,074.60
+
+Result 2（加起来 266）
+
+Is Open	Initiative	Fcst Period	Rows
+N	Alternative supplier qualification	2027 H1	155
+N	Supplier price negotiation	2027 H1	78
+Y	Alternative supplier qualification	2028 H2	3
+Y	Design / process cost reduction	2027 H1	4
+Y	Design / process cost reduction	2028 H2	21
+Y	Supplier price negotiation	2028 H2	5
+
+Result 3（第一行是没有 forecast 的 833 个 PN，三列都是空的）
+
+Fcst Initiative	Fcst Stage	Fcst Period	Parts	Saving
+（空）	（空）	（空）	833	（空）
+Alternative supplier qualification	FA done	2027 H1	10	370,753.14
+Alternative supplier qualification	FA open	2027 H1	52	1,107,600.91
+Alternative supplier qualification	FA open	2027 H2	6	184,373.47
+Scale price / volume allocation	In production	2027 H1	89	1,123,334.75
+Supplier transition / localization	Quote only	2028 H1	84	1,521,012.32
+
+Result 4
+
+Part PN	Stage	Vendor	Current price	Best China price	FA delivery	Period	Saving
+103097667	In production	SEED TECHNOLOGIES CORP LTD	372.60	207.74	（空）	2027 H1	269,052.83
+103158649	FA open	ZHONGNAN EQUIPMENT COMPANY LTD	81,942.43	57,005.00	23 Dec 2026	2027 H1	224,436.86
+102742955	Quote only	TURNXON PRECISION CO., LIMITED	4,440.27	2,378.50	（空）	2028 H1	204,115.23
+103155087	FA open	DONGGUAN POOWARD PRECISION	2,815.65	2,308.00	4 Mar 2027	2027 H1	184,278.32
+102990438	FA done	SEED TECHNOLOGIES CORP LTD	326.92	246.00	（空）	2027 H1	153,099.11
+
+落在 2027 H2 的 6 个 FA：103178908（FA 23 Apr 2027）、103141158（2 Apr）、103254352（10 May）、101407450（30 Jun）、103298529（27 Apr）、103273019（20 Jul）。
+
+第 6 部分：19 个度量值
+
+DAX query view，再开一个 tab，粘贴下面整段（DEFINE 和三个 EVALUATE 一起）。
+
+dax
+DEFINE
+    // ===== v9 Forecast 2027 / 2028: roadmap, timeline, headline =====
+    // Pipeline on parts in the model: SAP stage of the cheapest China source, or Expected Saving from the action log.
+    // Follows the Roadmap (initiative) and Roadmap_Period (half-year) axes.
+    MEASURE '_Measures'[Fcst Pipeline In Model] =
+        VAR ini = VALUES ( Roadmap[Initiative] )
+        VAR per = VALUES ( Roadmap_Period[Period] )
+        RETURN
+            CALCULATE (
+                SUM ( Part_Price[Ann Fcst Saving USD] ),
+                KEEPFILTERS ( TREATAS ( ini, Part_Price[Fcst Initiative] ) ),
+                KEEPFILTERS ( TREATAS ( per, Part_Price[Fcst Period] ) )
+            )
+    // Expected Saving typed on open actions whose part is not in the model (no PN, or a PN outside the iCruise BOMs)
+    MEASURE '_Measures'[Fcst Pipeline Outside Model] =
+        VAR ini = VALUES ( Roadmap[Initiative] )
+        VAR per = VALUES ( Roadmap_Period[Period] )
+        VAR comm = VALUES ( Commodity_Order[Commodity] )
+        RETURN
+            IF (
+                "N" IN VALUES ( PN_Scope[Top 80%] ),
+                SUMX (
+                    FILTER (
+                        ALL ( Actions ),
+                        Actions[Is Open] = "Y"
+                            && Actions[In Model] = "N"
+                            && Actions[Initiative] IN ini
+                            && Actions[Fcst Period] IN per
+                            && COALESCE ( Actions[Commodity], "Not classified" ) IN comm
+                    ),
+                    Actions[Expected Saving USD]
+                )
+            )
+    // Current PPV sits in the first roadmap row (Sort 1), period 2027 H1
+    MEASURE '_Measures'[Fcst Secured] =
+        IF (
+            1 IN VALUES ( Roadmap[Sort] ) && "2027 H1" IN VALUES ( Roadmap_Period[Period] ),
+            [Saving Now]
+        )
+    MEASURE '_Measures'[Roadmap Saving] = [Fcst Secured] + [Fcst Pipeline In Model] + [Fcst Pipeline Outside Model]
+    MEASURE '_Measures'[Roadmap Saving %] = DIVIDE ( [Roadmap Saving], [Baseline PPX 2027] )
+    // Headline: these ignore clicks on the roadmap visuals, and follow PN Scope and Commodity
+    MEASURE '_Measures'[Forecast Saving 2027] =
+        CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap ), REMOVEFILTERS ( Roadmap_Period ), Roadmap_Period[Year] = "2027" )
+    MEASURE '_Measures'[Forecast Saving 2027 %] = DIVIDE ( [Forecast Saving 2027], [Baseline PPX 2027] )
+    MEASURE '_Measures'[Forecast Saving 2028] =
+        CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap ), REMOVEFILTERS ( Roadmap_Period ), Roadmap_Period[Year] = "2028" )
+    MEASURE '_Measures'[Forecast Saving 2028 %] = DIVIDE ( [Forecast Saving 2028], [Baseline PPX 2027] ) + 0
+    MEASURE '_Measures'[Cumulative Annualized Saving] =
+        CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap ), REMOVEFILTERS ( Roadmap_Period ) )
+    MEASURE '_Measures'[Cumulative Annualized Saving %] = DIVIDE ( [Cumulative Annualized Saving], [Baseline PPX 2027] )
+    // Parts with a forecast action
+    MEASURE '_Measures'[Roadmap Parts] =
+        VAR ini = VALUES ( Roadmap[Initiative] )
+        VAR per = VALUES ( Roadmap_Period[Period] )
+        RETURN
+            CALCULATE (
+                COUNTROWS ( Part_Price ),
+                KEEPFILTERS ( TREATAS ( ini, Part_Price[Fcst Initiative] ) ),
+                KEEPFILTERS ( TREATAS ( per, Part_Price[Fcst Period] ) )
+            )
+    // Open rows in the action log that have no Expected Saving yet
+    MEASURE '_Measures'[Roadmap Open Log Actions] =
+        VAR ini = VALUES ( Roadmap[Initiative] )
+        VAR per = VALUES ( Roadmap_Period[Period] )
+        VAR comm = VALUES ( Commodity_Order[Commodity] )
+        RETURN
+            COUNTROWS (
+                FILTER (
+                    ALL ( Actions ),
+                    Actions[Is Open] = "Y"
+                        && ISBLANK ( Actions[Expected Saving USD] )
+                        && Actions[Initiative] IN ini
+                        && Actions[Fcst Period] IN per
+                        && COALESCE ( Actions[Commodity], "Not classified" ) IN comm
+                )
+            )
+    MEASURE '_Measures'[Roadmap Status] =
+        VAR s = SELECTEDVALUE ( Roadmap[Status] )
+        VAR rowAll = CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap_Period ) )
+        VAR n = [Roadmap Open Log Actions]
+        RETURN
+            IF (
+                ISINSCOPE ( Roadmap[Initiative] ),
+                SWITCH (
+                    TRUE (),
+                    NOT ISBLANK ( [Roadmap Saving] ), s,
+                    ISBLANK ( rowAll ) && n > 0, "Not quantified yet: " & n & " open actions"
+                )
+            )
+    MEASURE '_Measures'[Roadmap Status Color] =
+        VAR s = [Roadmap Status]
+        RETURN
+            SWITCH (
+                TRUE (),
+                ISBLANK ( s ), BLANK (),
+                s = "Completed", "#D9E2F3",
+                s = "In progress", "#DCEBFA",
+                s = "Qualification pending", "#FFF1CC",
+                s = "Planned", "#DFF3F0",
+                "#EEEEEE"
+            )
+    // Timeline matrix: every initiative x half-year cell exists (0 when empty) so that all rows and columns show
+    MEASURE '_Measures'[TL Value] =
+        IF (
+            ISINSCOPE ( Roadmap[Initiative] ) && ISINSCOPE ( Roadmap_Period[Period] ),
+            [Roadmap Saving %] + 0,
+            [Roadmap Saving %]
+        )
+    MEASURE '_Measures'[TL Color] =
+        VAR k = SELECTEDVALUE ( Roadmap_Period[Sort] )
+        VAR i = SELECTEDVALUE ( Roadmap[Sort] )
+        VAR v = [Roadmap Saving]
+        VAR later = CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap_Period ), Roadmap_Period[Sort] > k )
+        VAR rowAll = CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap_Period ) )
+        VAR logOpen = CALCULATE ( [Roadmap Open Log Actions], REMOVEFILTERS ( Roadmap_Period ) )
+        RETURN
+            IF (
+                ISINSCOPE ( Roadmap[Initiative] ) && ISINSCOPE ( Roadmap_Period[Period] ),
+                SWITCH (
+                    TRUE (),
+                    NOT ISBLANK ( v ) && i = 1 && k = 1, "#1F3864",
+                    NOT ISBLANK ( v ) && k <= 2, "#2A78D6",
+                    NOT ISBLANK ( v ), "#168980",
+                    NOT ISBLANK ( later ), "#D5E4F6",
+                    ISBLANK ( rowAll ) && logOpen > 0, "#E6E6E6",
+                    "#F4F5F7"
+                )
+            )
+    MEASURE '_Measures'[TL Font Color] =
+        VAR c = [TL Color]
+        RETURN
+            IF ( NOT ISBLANK ( c ), IF ( NOT ISBLANK ( [Roadmap Saving] ), "#FFFFFF", c ) )
+    MEASURE '_Measures'[Roadmap Subtitle] =
+        "2027 forecast " & FORMAT ( [Forecast Saving 2027 %], "0.00%" )
+            & " (" & FORMAT ( [Forecast Saving 2027], "$#,##0" ) & ")  |  2028 adds "
+            & FORMAT ( [Forecast Saving 2028 %], "0.00%" )
+            & " (" & FORMAT ( COALESCE ( [Forecast Saving 2028], 0 ), "$#,##0" ) & ")  |  cumulative annualized "
+            & FORMAT ( [Cumulative Annualized Saving %], "0.00%" )
+            & " (" & FORMAT ( [Cumulative Annualized Saving], "$#,##0" ) & ")"
+
+EVALUATE
+    ROW (
+        "PPX 2027", [Baseline PPX 2027],
+        "Current PPV", [Saving Now],
+        "Current PPV %", [Saving Now %],
+        "Forecast 2027", [Forecast Saving 2027],
+        "Forecast 2027 %", [Forecast Saving 2027 %],
+        "Forecast 2028", [Forecast Saving 2028],
+        "Forecast 2028 %", [Forecast Saving 2028 %],
+        "Cumulative", [Cumulative Annualized Saving],
+        "Cumulative %", [Cumulative Annualized Saving %],
+        "Parts", [Roadmap Parts],
+        "Subtitle", [Roadmap Subtitle]
+    )
+
+EVALUATE
+    SUMMARIZECOLUMNS (
+        Roadmap[Initiative],
+        Roadmap_Period[Period],
+        "Saving", [Roadmap Saving],
+        "Parts", [Roadmap Parts],
+        "Open log actions", [Roadmap Open Log Actions],
+        "Cell color", [TL Color]
+    )
+    ORDER BY Roadmap[Initiative], Roadmap_Period[Period]
+
+EVALUATE
+    SUMMARIZECOLUMNS (
+        Roadmap_Period[Horizon],
+        Roadmap[Initiative],
+        "Status", [Roadmap Status],
+        "Parts", [Roadmap Parts],
+        "Saving", [Roadmap Saving],
+        "Saving %", [Roadmap Saving %]
+    )
+    ORDER BY Roadmap_Period[Horizon] DESC, Roadmap[Initiative]
+先点 Run。这时度量值只存在于这个查询里，模型还没变。把 Result 1 到 3 和下面对一遍。
+对上以后，点编辑器上方的 Update model with changes (19)，确认。
+
+Result 1
+
+列	应该是
+PPX 2027	71,209,142.37
+Current PPV	2,928,131.52
+Current PPV %	0.0411
+Forecast 2027	5,714,193.79
+Forecast 2027 %	0.0802
+Forecast 2028	1,521,012.32
+Forecast 2028 %	0.0214
+Cumulative	7,235,206.12
+Cumulative %	0.1016
+Parts	241
+Subtitle	2027 forecast 8.02% ($5,714,194) | 2028 adds 2.14% ($1,521,012) | cumulative annualized 10.16% ($7,235,206)
+
+Result 2（20 行，5 个 initiative 各 4 个半年；这里只列有数或颜色特别的格子，没列出来的格子 Saving 为空、颜色是 #F4F5F7）
+
+Initiative	Period	Saving	Parts	Open log actions	Cell color
+Alternative supplier qualification	2027 H1	1,478,354.05	62		#2A78D6
+Alternative supplier qualification	2027 H2	184,373.47	6		#2A78D6
+Alternative supplier qualification	2028 H2			3	#F4F5F7
+Design / process cost reduction	2027 H1			4	#E6E6E6
+Design / process cost reduction	2027 H2				#E6E6E6
+Design / process cost reduction	2028 H1				#E6E6E6
+Design / process cost reduction	2028 H2			21	#E6E6E6
+Scale price / volume allocation	2027 H1	1,123,334.75	89		#2A78D6
+Supplier price negotiation	2027 H1	2,928,131.52			#1F3864
+Supplier price negotiation	2028 H2			5	#F4F5F7
+Supplier transition / localization	2027 H1				#D5E4F6
+Supplier transition / localization	2027 H2				#D5E4F6
+Supplier transition / localization	2028 H1	1,521,012.32	84		#168980
+
+Result 3（6 行）
+
+Horizon	Initiative	Status	Parts	Saving	Saving %
+Short term · 2027	Alternative supplier qualification	Qualification pending	68	1,662,727.52	0.0233
+Short term · 2027	Design / process cost reduction	Not quantified yet: 4 open actions			
+Short term · 2027	Scale price / volume allocation	In progress	89	1,123,334.75	0.0158
+Short term · 2027	Supplier price negotiation	Completed		2,928,131.52	0.0411
+Long term · 2028	Design / process cost reduction	Not quantified yet: 21 open actions			
+Long term · 2028	Supplier transition / localization	Planned	84	1,521,012.32	0.0214
+第 7 部分：格式
+
+在 _Measures 下面点度量值，Measure tools 里设。
+
+度量值	Format
+Forecast Saving 2027、Forecast Saving 2028、Cumulative Annualized Saving、Roadmap Saving、Fcst Pipeline In Model、Fcst Pipeline Outside Model、Fcst Secured	Currency，$ English (United States)，小数 0 位
+Forecast Saving 2027 %、Cumulative Annualized Saving %、Roadmap Saving %、TL Value	Percentage，小数 2 位
+Forecast Saving 2028 %	Custom，+0.00%;-0.00%;0.00%（显示成 +2.14%）
+Roadmap Parts、Roadmap Open Log Actions	Whole number
+其余 5 个（Status、颜色、Subtitle）	文本，不用设
+第 8 部分：改 Overview
+
+位置和大小都在 Format > General > Properties 里填。改完以后的 Overview：
+
+Visual	Horizontal	Vertical	Width	Height	怎么来的
+标题、KPI 卡、PN Scope、Commodity	不变				KPI 卡改字段
+Cost per tool	18	193	561	282	不动
+Action timeline	590	194	670	232	新建
+Savings by commodity	18	487	561	210	只把宽度从 470 改成 561
+Action summary	590	436	670	261	新建
+View full action log 按钮	1094	440	160	24	新建
+8.1 先准备 Action Roadmap 页
+
+右键页签 Actions（隐藏的空页），取消 Hide page，双击改名 Action Roadmap，拖到 Overview 右边。
+
+8.2 把 3 个 visual 挪过去
+
+在 Overview 上按住 Ctrl 点选：月度图（Cost simulation by price snapshot）、它右上角的 Year 切片器、右下角的 Next steps 表。Ctrl+X，切到 Action Roadmap 页，Ctrl+V。位置第 9 部分再排。剪切粘贴会带着 visual 自己的筛选。
+
+8.3 KPI 卡
+选中第一排卡片。Build visual 的 Data 里删掉 PPV % 和 Cost 2027 Now，加上 Forecast Saving 2027 %、Forecast Saving 2028 %、Cumulative Annualized Saving %。
+拖成这个顺序，双击改显示名：
+顺序	字段	显示名
+1	Baseline PPX 2027	PPX 2027
+2	Saving Now	Current PPV
+3	Forecast Saving 2027 %	2027 forecast savings %
+4	Forecast Saving 2028 %	2028 forecast savings %
+5	Cumulative Annualized Saving %	Cumulative annualized %
+加小字：Format visual > Visual > Reference labels，Apply settings to 的 Series 选一张卡，点 Add label，选字段。5 张卡各加一个：
+卡	Reference label 的字段	显示成
+PPX 2027	Cost 2027 Now	Cost at current prices 68.28M
+Current PPV	Saving Now %	of PPX 2027 4.11%
+2027 forecast savings %	Forecast Saving 2027	incl. current PPV $5.71M
+2028 forecast savings %	Forecast Saving 2028	added by 2028 actions $1.52M
+Cumulative annualized %	Cumulative Annualized Saving	2027 + 2028 $7.24M
+
+Label 的标题默认是字段名，在 label 的 Title 里改成表里的文字；金额的 4 个 label，Value 的 Display units 选 Millions，小数 2 位。这样原来的 PPV % 和 Cost 2027 Now 还在，新卡同时有百分比和金额。
+4. 如果你这个版本的卡片里找不到 Reference labels：把 Saving Now % 加回 Data（一共 6 张卡），Format > Layout 里把列数改成 6，标签字号调到 9。
+
+8.4 Action timeline（中间右边）
+点一下空白处，Visualizations 里点 Matrix，按上面的表填位置。
+Rows：Roadmap[Initiative]。Columns：Roadmap_Period[Year]，下面再放 Roadmap_Period[Period]。Values：TL Value，双击改名 % of PPX。
+Visual 右上角 Drill on 选 Columns，点 Expand all down one level in the hierarchy。列头变成两层：2027 下面是 2027 H1、2027 H2、Total，2028 同理，最右边是 Total。
+Format visual > Visual：
+Cell elements，Apply settings to 选 % of PPX：打开 Background color，点 fx，Format style 选 Field value，字段选 TL Color，Apply to 选 Values only，OK。再打开 Font color，同样做，字段选 TL Font Color。
+Specific column，选 % of PPX，Values 的 Alignment 选 Center。
+Column subtotals 和 Row subtotals 保持 On。
+Values、Column headers、Row headers 的字体改成 Arial 9。
+Format visual > General > Title：Text 填 Action timeline and savings contribution: 2027 vs 2028 (% of PPX 2027, annualized)，Arial，Bold。Subtitle 打开，Text 旁边点 fx，Format style 选 Field value，字段选 Roadmap Subtitle。Effects > Shadow 打开。
+列宽拖一下：Initiative 约 205，其余每列约 60。
+
+检查：5 行加 Total。深蓝格 4.11%（Supplier price negotiation，2027 H1）；蓝格 1.58%、2.08%、0.26%；绿格 2.14%（Supplier transition，2028 H1），它左边两格是浅蓝（进行中）；Design / process 一行 4 格浅灰；Total 行 7.77%、0.26%、8.02%、2.14%、（空）、2.14%、10.16%。空格子里的 0.00% 字和底色一样，看不见。
+
+8.5 Action summary（右下）
+新建 Matrix，按表填位置。
+Rows：Roadmap_Period[Horizon]，下面放 Roadmap[Initiative]。Values 依次放并改名：
+字段	显示名
+Roadmap Status	Status
+Roadmap Parts	Parts
+Roadmap Saving	Expected savings ($)
+Roadmap Saving %	Expected savings (%)
+Drill on 选 Rows，点 Expand all down one level in the hierarchy。
+Format visual > Visual：
+Row headers > Options：Stepped layout 保持 On。Row subtotals 保持 On。
+Cell elements，Apply settings to 选 Status：Background color > fx > Field value > Roadmap Status Color。
+Cell elements，Apply settings to 选 Expected savings (%)：打开 Data bars（颜色 #8FB7E8）。这就是 mock 里 Action savings contribution 的条。
+字体 Arial 9；Values 的 Text wrap 打开。
+Title：Action summary: completing in 2027 and 2028，Arial，Bold，Shadow 打开。
+
+检查：
+
+行	Status	Parts	Expected savings ($)	(%)
+Short term · 2027		157	$5,714,194	8.02%
+Supplier price negotiation	Completed		$2,928,132	4.11%
+Scale price / volume allocation	In progress	89	$1,123,335	1.58%
+Alternative supplier qualification	Qualification pending	68	$1,662,728	2.33%
+Design / process cost reduction	Not quantified yet: 4 open actions			
+Long term · 2028		84	$1,521,012	2.14%
+Supplier transition / localization	Planned	84	$1,521,012	2.14%
+Design / process cost reduction	Not quantified yet: 21 open actions			
+Total		241	$7,235,206	10.16%
+
+三行小计和 KPI 卡的 8.02%、+2.14%、10.16% 一一对应。
+
+8.6 按钮
+
+Insert > Buttons > Blank，按表填位置（压在 Action summary 标题那一行的右边）。Format > Button > Style > Text 打开，填 View full action log →，Arial 9；Action 打开，Type 选 Page navigation，Destination 选 Action Roadmap。
+
+8.7 Savings by commodity
+
+选中表，General > Properties > Width 改成 561。别的不动。
+
+第 9 部分：排 Action Roadmap 页
+Visual	Horizontal	Vertical	Width	Height
+标题	0	0	1280	41
+Forecast actions by part（新建）	18	49	760	330
+月度图（挪过来的）	790	49	472	330
+Year 切片器（挪过来的）	1100	49	162	55
+Action log: open actions（新建）	18	388	620	318
+Next steps（挪过来的）	650	388	612	318
+
+这一页不要放 PN Scope 和 Commodity 切片器，它们会把没填 PN 的 action 藏掉。
+
+标题：回 Overview 点标题，Ctrl+C，到这一页 Ctrl+V，把文字改成 iCruise 2027 Cost Reduction - Action Roadmap。
+把挪过来的 3 个 visual 按表填位置。
+Forecast actions by part：新建 Table，Columns 依次放并改名：
+字段	显示名
+Part_Price[Part PN]（选 Don't summarize）	Part PN
+Part_Price[Part Description]	Description
+Part_Price[Fcst Initiative]	Initiative
+Part_Price[Fcst Stage]	Stage
+Part_Price[Best China Vendor]	China vendor
+PN Current Price	Current price
+PN Best China Price	Best China price
+Part_Price[Fcst FA Delivery]（字段下拉里选 Fcst FA Delivery，不要 Date Hierarchy）	FA delivery
+Part_Price[Fcst Period]	Lands in
+Fcst Pipeline In Model	Expected saving
+
+点表头 Expected saving 从大到小排。Totals 打开。Title：Forecast actions by part (right-click a part > Drill through > PN Detail)。
+检查：241 行，合计 $4,307,075，前 5 行就是第 5 部分 Result 4 的那 5 个 PN。
+4. Action log: open actions：新建 Table，Columns 依次放：Actions[Action]、Actions[Part PN]（Don't summarize）、Actions[Vendor Name]、Actions[Initiative]、Actions[Owner]、Actions[Due Date]、Actions[Status]、Actions[Next Step]、Actions[Expected Saving USD]。Filters on this visual：把 Actions[Is Open] 拖进来，勾 Y。Title：Action log: open actions。
+检查：33 行。
+
+存盘。
+
+第 10 部分：整页对数
+PN Scope = All PNs，Commodity 不选：PPX 2027 $71.21M；Current PPV $2.93M（4.11%）；2027 forecast 8.02%（$5.71M）；2028 forecast +2.14%（$1.52M）；Cumulative 10.16%（$7.24M）。Timeline 和 summary 同 8.4、8.5 的检查。
+PN Scope 切到 Top 80% PNs：$56.96M；$2.20M（3.87%）；7.17%（$4.08M）；+1.46%（$0.83M）；8.63%（$4.91M）。Summary：2027 小计 36 个零件，2028 小计 12 个，Total 48。
+切回 All PNs，Commodity 选 Mechanical：$37.71M；$2.06M（5.46%）；12.71%（$4.79M）；+3.94%（$1.49M）；16.66%（$6.28M）。Summary：144、81、Total 225；Design / process 两行变成 4 和 13 个 open actions。
+点 Savings by commodity 表里的 Electronics 一行：timeline 和 summary 跟着变：Supplier price negotiation $179,683，Scale price / volume allocation $38,845（8 个零件），Supplier transition / localization $8,207（1 个），Total $226,735（1.00%）。再点一下取消。
+点 summary 里的某一行：timeline 只剩这一行，KPI 卡不变。
+按住 Ctrl 点 View full action log：跳到 Action Roadmap 页。
+
+对完把切片器恢复成 All PNs、Commodity 不选，存盘。之后可以正常 Refresh。
+
+以后怎么维护
+Refresh 照常。阶段、FA 到货日、金额都会跟着 SQL 重算。
+改假设：Table view 点 Fcst_Stage，在公式栏里改。比如把 Quote only 的 Default Period 改成 2028 H2，或把 Days After FA 从 90 改成 120。
+改名字和状态：点 Roadmap，在公式栏里改 Status（比如把 Design / process 改成 Engineering review）。Initiative 的名字如果要改，三个地方要一起改、写法完全一样：Roadmap、Fcst_Stage、Actions 查询里的 Five。
+手填金额：Excel Actions 表的 Expected Saving USD，存盘后 Refresh。一个 initiative 只要有一行有了金额，summary 里它显示的就是金额和状态，Not quantified yet 的提示不再出现；还没填的行到 Action Roadmap 页的 open action 表里看。
+年份是写死的：2027 H1 到 2028 H2 出现在 Roadmap_Period、Fcst Period 列、Actions 查询、Forecast Saving 2027 / 2028 四个地方，以后换年份要一起改。
+局限
+Forecast 是按报价和 PO 价算的全量假设：每个零件 100% 转到最便宜的中国来源，没有成功率折扣，也没有按 vendor 份额封顶（China_Settings 里的 25% 上限现在只在 Best Price (China) 页显示，不参与算价）。
+全年口径，不按落地月份折算：一个 Dec 2027 才完成的 action，也按全年金额算进 2027。
+2028 用的是 2027 的用量和 PPX。
+点 Cost per tool 里的某个 tool，forecast 不跟着变（和现在的 KPI 卡一样）。
+阶段是按 PO 历史推出来的，不是 QM 的认证状态。
+PN 不在模型里的手填金额只在 PN Scope = All PNs 时计入，按 Actions 表的 Commodity 列归类（空的算 Not classified）。
+顺带发现
+Drusilla 截图上的 PPV 是 $2.50M / 3.51%，这个文件 14 Dec 13:28 刷新后是 $2.93M / 4.11%（Mechanical 从 $1.64M 变成 $2.06M）。上面所有对数按文件里的数。
+Action log 那 3 格错位还在（v6 指南第 1 部分）：Mitsubishi centralizer 那行挂的是 102688956，VLV SFT 那行挂的是 103173533，SPLIT RING 那行没有 PN。
+Open action 里有 5 行没有 Lever，29 行没有 Due Date，33 行都没有 Status。Summary 里 Design / process 的 21 个 open actions 落在 2028，只是因为 Due Date 是空的。
+我验证了什么，没验证什么
+DAX 和 M 没有在 Power BI 里跑过，所以第 5、6、10 部分的对数是必须做的。
+逻辑：把这个 pbix 里的 28 张表导出来，用 Python 按 DAX 的写法逐 PN 算了一遍，上面所有对数都来自这份计算。手填金额的两种情况（PN 在模型里、不在模型里）也各模拟了一次，没有重复计算。
+语法和引用：每个表名、列名、度量值名都和 pbix 里的模型对过（166 个度量值、374 列）；新名字没有重名；括号、引号、VAR 和 RETURN 的配对用脚本检查过。
+页面步骤没有实际操作过。 现有 visual 的位置、字段、筛选是从 pbix 的布局文件里读出来的；菜单的名字可能因 Power BI Desktop 的版本略有不同，尤其是卡片的 Reference labels 和矩阵的 Cell elements。
+
+要的话，我把"要跟 Drusilla 确认的 5 点"写成一条发给她的英文消息。
+
+iCruise PBI v9 forecast roadmap guide
+Document
+·MD
+6.75 iCruise CX-G Cost_Project_Plan.xlsx
+
+先不做2027 2028的forecast savings了，并且你的也错了，我们不是用best China price算
+现在主要是做action相关的，这是重点，我先发你这个，你认真研究一下，我暂时有点晕
+
+收到，forecast 先放下，Best China Price 那个底我用错了。我先把这份 Project Plan 完整读一遍，再对着你 pbix 里的 action log 看。
+
+下面这张图是这份文件 7 张表之间的关系。
+
+iCruise PBI v9 forecast roadmap guide
+Document
+·MD
+iCruise project plan notes 14Dec
+Document
+·MD
+
+# iCruise PBI v9：Overview 加 2027 / 2028 forecast、action timeline 和 action summary
+
+> **搁置，不要照做（14 Dec 2026 下午，Jasper 确认）。**
+> 1. 2027 / 2028 forecast savings 先不做。
+> 2. 这份指南里 expected saving 的底（Best China Price）是错的，团队不是这样算的。团队的 savings 口径在 `6.75_iCruise_CX-G_Cost_Project_Plan.xlsx` 的 Savings Summary 表里：按每台工具的 BOM、按 workstream、带落地季度。
+> 3. 现在的重点是 action 相关的内容，以那份 Project Plan 的 Action Plan 表为准，见 `claude/iCruise_project_plan_notes_14Dec.md`。
+>
+> 下面的内容只作记录保留。
+
+在 `iCruise_2027_Cost_Reduction2.pbix`（14 Dec 2026 13:28 刷新的版本）上改，对应 Drusilla 在 Overview 截图上的批注和 3 张 mock（Action Roadmap、Action timeline and savings contribution、Action savings contribution）。
+
+要做的：换 1 个查询（Actions）、新建 3 张小表、Part_Price 加 6 个计算列、加 19 个度量值；Overview 改 1 个 visual、新建 2 个、挪走 3 个；把隐藏的空页 Actions 启用成 Action Roadmap。大约 60 到 90 分钟。从上到下做，哪一步的对数对不上就先停下来，把结果发我。
+
+## Drusilla 的意见怎么落地
+
+| Drusilla 的批注 | 改法 | 位置 |
+|---|---|---|
+| Keep PPX 2027 and current PPV | 保留。PPV % 和 Cost 2027 Now 变成这两张卡下面的小字 | 第一排卡片 |
+| Add 2027 forecast savings % / 2028 forecast savings % / cumulative annualized savings % | 3 张新卡，卡下面的小字是对应的金额 | 第一排卡片 |
+| Keep your existing cost-per-tool analysis | 不动 | 中间左 |
+| Replace or supplement the monthly savings chart with an (action timeline) comparing 2027 and 2028 | 新建 Action timeline 矩阵：5 个 initiative 一行一个，列是 2027 H1 / H2、2028 H1 / H2，带每年小计和合计。月度图不删，挪到 Action Roadmap 页 | 中间右 |
+| Keep savings by commodity | 不动（只加宽一点对齐） | 左下 |
+| Add an action summary: actions completing in 2027 / 2028, expected savings ($), (%) | 新建 Action summary 矩阵：Short term · 2027 和 Long term · 2028 两组，每组下面是 initiative、状态、零件数、金额、百分比 | 右下 |
+| Mock 里的 View full action log | 一个按钮，跳到 Action Roadmap 页。Next steps 表、每个 PN 的 forecast 明细、open action 清单都在那一页 | 右下角按钮 + 新页 |
+
+## 口径
+
+**三个新 KPI**（分母都是 PPX 2027，$71.21M；都是全年口径，按 2027 年用量算）：
+
+- **2027 forecast savings %** = current PPV + 2027 年完成的 action 的 expected saving。
+- **2028 forecast savings %** = 2028 年完成的 action 新增的 expected saving（增量，卡片上带加号）。
+- **Cumulative annualized savings %** = 上面两个相加，也就是所有 action 都落地以后的全年节省。
+
+依据是 Drusilla 自己的 mock：5 个 initiative 的 0.70% + 0.61% + 0.80% + 0.85% + 0.55% 正好等于 3.51%，其中蓝色（2027）包含已经 Completed 的 Supplier price negotiation，绿色（2028）是另外加的。
+
+**Expected saving 从哪来**：不用手填，直接用模型里已有的 Best China Price（和 Best Price (China) 页同一列）。每个 PN：expected saving = 2027 用量 ×（现价 − Best China Price），只算比现价便宜、2027 年有用量的 PN。再按最便宜那家中国 vendor 走到哪一步（Part_Price[Best China Status]）分到 initiative 和时间：
+
+| Initiative（沿用 Drusilla mock 的名字） | 数据上是什么 | 状态 | 落在 | Parts | Expected saving | % of PPX |
+|---|---|---|---|---|---|---|
+| Supplier price negotiation | 已经在 PO 价格里（last 3 PO 对 PPX），就是 current PPV | Completed | 2027 H1 | | $2,928,132 | 4.11% |
+| Scale price / volume allocation | 最便宜的中国 vendor 已经在量产（In production），但现价（last 3 PO 加权均价）还更高：把量转过去 | In progress | 2027 H1 | 89 | $1,123,335 | 1.58% |
+| Alternative supplier qualification | 更便宜的中国 vendor 的 FA 还开着（FA open，58 个）或刚收完（FA done，10 个） | Qualification pending | 2027 H1：62 个；2027 H2：6 个 | 68 | $1,662,728 | 2.33% |
+| Supplier transition / localization | 只有中国报价（Quote only），FA 还没下 | Planned | 2028 H1 | 84 | $1,521,012 | 2.14% |
+| Design / process cost reduction | action log 里 Lever = Design or spec change 的 open action（25 行） | Planned | 按 Due Date | | 还没量化 | |
+
+结果（All PNs，按文件里现在的数据）：
+
+| | 金额 | % of PPX 2027 |
+|---|---|---|
+| PPX 2027 | $71,209,142 | |
+| Current PPV | $2,928,132 | 4.11% |
+| 2027 forecast | $5,714,194 | 8.02% |
+| 2028 forecast（新增） | $1,521,012 | 2.14% |
+| Cumulative annualized | $7,235,206 | 10.16% |
+
+其他规则：
+
+1. **FA open 的完成时间** = 这家 vendor 这个 PN 的 open FA PO（S2FA）最晚一个 Delivery Date + 90 天。现在 58 个 FA 的到货日在 2 Dec 2026 到 20 Jul 2027 之间，所以 52 个落在 2027 H1，6 个落在 2027 H2。In production 和 FA done 默认 2027 H1，Quote only 默认 2028 H1。这些默认值都在 `Fcst_Stage` 表里，可以改。
+2. **手填优先**：Excel 的 Actions 表新加一列 `Expected Saving USD`（可以以后再加）。Open action 填了数的：PN 在模型里，就替换掉这个 PN 自动算的数；PN 不在模型里（没填 PN，或 PN 不在 iCruise BOM 里），直接加进合计。Initiative 取这一行的 Lever，时间取 Due Date。Design / process 那 25 行就是靠这一列量化。
+3. **自己会更新**：以后中国 vendor 的量产 PO 进了 last 3 PO，现价下降，这部分 saving 自动从 forecast 变成 current PPV，cumulative 不变。
+4. KPI 卡跟 PN Scope 和 Commodity 走；点 timeline 或 summary 里的某一行，卡片不变。
+
+## 要跟 Drusilla 确认的 5 点
+
+1. **KPI 口径**：2027 含 current PPV、2028 是增量、cumulative 是两者之和，全年口径。她如果要的是 2027 也只算增量（3.91%），改 1 个度量值；如果要按月份折算当年实际能拿到的数（in-year），需要每个 action 的起效月份，是另一版。
+2. **Forecast 的底是 100% 用最便宜的中国来源**，和 Best Price (China) 页同一套价格，所以 cumulative 10.16% 就是那一页全零件口径的数。Zoe 7 Dec 说过这个数偏高、不好解释。这一版把它按落地程度拆开了：已量产 1.58 个点，FA 中 2.33 个点，只有报价 2.14 个点。如果她们觉得 Quote only 不该算，cumulative 就是 8.02%；也可以给每个阶段乘一个折扣系数，要的话我加。
+3. **FA 到货后 90 天算完成**，是我定的假设。
+4. **Design / process 的 25 个 open action 没有 expected saving**，其中 12 行的 PN 不在模型里（Pads、FKM、Flanged Bushings 这些），只能由 owner 给一个年化金额。33 个 open action 里 29 个没有 Due Date，全部没有 Status。
+5. **2028 的百分比用的是 2027 年的用量和 PPX**。模型里没有 2028 的 build plan。
+
+## 改完以后多了什么
+
+| 对象 | 类型 | 作用 |
+|---|---|---|
+| Actions[Expected Saving USD]、[In Model]、[Initiative]、[Fcst Period] | 查询里加的列 | 手填金额、PN 在不在模型里、Lever 映射成 initiative、Due Date 映射成半年 |
+| Fcst_Stage | 计算表（4 行） | 中国 vendor 的阶段对应哪个 initiative、默认落在哪个半年、FA 后几天算完成 |
+| Roadmap | 计算表（5 行） | 5 个 initiative 的名字、状态、说明、顺序 |
+| Roadmap_Period | 计算表（4 行） | 2027 H1 到 2028 H2，对应的年和 horizon |
+| Part_Price[Fcst Manual Saving USD]、[Fcst Stage]、[Ann Fcst Saving USD]、[Fcst FA Delivery]、[Fcst Initiative]、[Fcst Period] | 计算列 | 每个 PN 的 forecast：阶段、金额、FA 到货日、initiative、落在哪个半年 |
+| 19 个度量值（`_Measures`） | 度量值 | 3 个 KPI（金额和百分比）、timeline 和 summary 用的值、颜色、状态 |
+| Action Roadmap | 页面 | 明细和挪过来的 visual |
+
+现有的度量值、关系、其他页面都不动。三张新表不建关系。
+
+---
+
+## 第 0 部分：备份
+
+1. File > Save as，存成 `iCruise_2027_Cost_Reduction9.pbix`，在副本上改。
+2. **做完第 10 部分之前不要点 Refresh。** 下面的对数都是按这个文件现在存的数据算的。第 2 部分的 Close & Apply 只会重读 Actions 和 Action_Summary，不影响对数。
+
+---
+
+## 第 1 部分：Excel 加一列（可以以后再做）
+
+不做这一步，下面所有步骤照样能做，数字都是自动算的那部分。
+
+打开 `iCruise_CR_PBI_Input_v25.xlsx` 的 Actions 表（tbl_Actions），在表的最右边紧挨着最后一列输入表头 `Expected Saving USD`（Excel 会自动把它并进表里）。然后只给 open 的 action 填：
+
+| 列 | 怎么填 |
+|---|---|
+| Expected Saving USD | 这个 action 做成以后一年省多少美元（按 2027 用量）。不知道就留空 |
+| Due Date | 预计完成日期。空着的按 2028 H2 算 |
+| Lever | 现有的三个值照旧（Price negotiation、RFQ or re-quote、Design or spec change）；也可以直接写 5 个 initiative 的名字之一。空着的按 Supplier price negotiation 算 |
+| Status | 做完写 Done，取消写 Canceled，这两种不算进 forecast |
+
+同一个 PN 有多行都填了金额，会相加。存盘，关掉。
+
+---
+
+## 第 2 部分：替换 Actions 查询
+
+Home > **Transform data**，左边点 `Actions`，Home > **Advanced Editor**，全选删掉，粘贴下面整段，Done。
+
+```powerquery
+let
+    Raw = Src{[Item = "tbl_Actions", Kind = "Table"]}[Data],
+    NoEmptyText = Table.ReplaceValue(Raw, "", null, Replacer.ReplaceValue, Table.ColumnNames(Raw)),
+    // Expected Saving USD is a new, optional input column: the query works whether or not Excel has it yet
+    WithExp = if Table.HasColumns(NoEmptyText, "Expected Saving USD") then NoEmptyText
+        else Table.AddColumn(NoEmptyText, "Expected Saving USD", each null),
+    Typed = Table.TransformColumnTypes(WithExp, {
+            {"Action ID", type text},
+            {"Part PN", Int64.Type},
+            {"BOM PN", Int64.Type},
+            {"Vendor Code", type text},
+            {"Vendor Name", type text},
+            {"Lever", type text},
+            {"Action", type text},
+            {"Owner", type text},
+            {"Start Date", type date},
+            {"Due Date", type date},
+            {"Status", type text},
+            {"Next Step", type text},
+            {"Last Updated", type date},
+            {"Updated By", type text},
+            {"Comments", type text},
+            {"Expected Saving USD", type number}
+        }),
+    NoExample = Table.SelectRows(Typed, each [#"Action ID"] <> "EXAMPLE" and [#"Action"] <> null),
+    AddOpen = Table.AddColumn(NoExample, "Is Open",
+        each if List.Contains({"Done", "Canceled"}, [#"Status"]) then "N" else "Y", type text),
+    // ----- forecast helpers (v9) -----
+    ModelPNs = List.Buffer(PN_List[#"Part PN"]),
+    AddInModel = Table.AddColumn(AddOpen, "In Model",
+        each if [#"Part PN"] <> null and List.Contains(ModelPNs, [#"Part PN"]) then "Y" else "N", type text),
+    Five = {"Supplier price negotiation", "Scale price / volume allocation", "Alternative supplier qualification",
+            "Supplier transition / localization", "Design / process cost reduction"},
+    AddInitiative = Table.AddColumn(AddInModel, "Initiative",
+        each if [Lever] = "Price negotiation" then Five{0}
+            else if [Lever] = "RFQ or re-quote" then Five{2}
+            else if [Lever] = "Design or spec change" then Five{4}
+            else if [Lever] <> null and List.Contains(Five, [Lever]) then [Lever]
+            else Five{0}, type text),
+    AddPeriod = Table.AddColumn(AddInitiative, "Fcst Period",
+        each if [#"Due Date"] = null then "2028 H2"
+            else if [#"Due Date"] < #date(2027, 7, 1) then "2027 H1"
+            else if [#"Due Date"] < #date(2028, 1, 1) then "2027 H2"
+            else if [#"Due Date"] < #date(2028, 7, 1) then "2028 H1"
+            else "2028 H2", type text)
+in
+    AddPeriod
+```
+
+预览里最右边应该多出 4 列：`Expected Saving USD`、`In Model`、`Initiative`、`Fcst Period`。没有报错就 **Close & Apply**。
+
+`PN_List` 是现有的查询（Part_Price 的 PN 清单，Open_PO 也在用），不用动。
+
+---
+
+## 第 3 部分：新建 3 张小表
+
+左边切到 **Table view**，Home > **New table**，把公式栏里的内容全删掉，粘贴整段，回车。做 3 次。
+
+```dax
+Fcst_Stage =
+DATATABLE (
+    "Stage", STRING,
+    "Initiative", STRING,
+    "Default Period", STRING,
+    "Days After FA", INTEGER,
+    "Sort", INTEGER,
+    {
+        { "In production", "Scale price / volume allocation", "2027 H1", 0, 1 },
+        { "FA done", "Alternative supplier qualification", "2027 H1", 0, 2 },
+        { "FA open", "Alternative supplier qualification", "2027 H2", 90, 3 },
+        { "Quote only", "Supplier transition / localization", "2028 H1", 0, 4 }
+    }
+)
+```
+
+```dax
+Roadmap =
+DATATABLE (
+    "Initiative", STRING,
+    "Status", STRING,
+    "Basis", STRING,
+    "Sort", INTEGER,
+    {
+        { "Supplier price negotiation", "Completed", "Already in PO prices: last 3 POs vs PPX", 1 },
+        { "Scale price / volume allocation", "In progress", "Cheaper China vendor already in production: move volume to it", 2 },
+        { "Alternative supplier qualification", "Qualification pending", "FA with a cheaper China vendor, open or just received", 3 },
+        { "Supplier transition / localization", "Planned", "China quote on file, FA not placed yet", 4 },
+        { "Design / process cost reduction", "Planned", "Design or spec changes in the action log", 5 }
+    }
+)
+```
+
+```dax
+Roadmap_Period =
+DATATABLE (
+    "Period", STRING,
+    "Year", STRING,
+    "Horizon", STRING,
+    "Sort", INTEGER,
+    {
+        { "2027 H1", "2027", "Short term · 2027", 1 },
+        { "2027 H2", "2027", "Short term · 2027", 2 },
+        { "2028 H1", "2028", "Long term · 2028", 3 },
+        { "2028 H2", "2028", "Long term · 2028", 4 }
+    }
+)
+```
+
+然后设两个排序（不设的话 initiative 会按字母排，Long term 会排在 Short term 前面）：
+
+1. Data 面板点 `Roadmap` 的 `Initiative` 列，Column tools > **Sort by column** > `Sort`。
+2. 点 `Roadmap_Period` 的 `Horizon` 列，Column tools > **Sort by column** > `Year`。
+
+`Fcst_Stage` 里 FA open 的 Default Period（2027 H2）只在找不到 FA 到货日时才用。
+
+---
+
+## 第 4 部分：Part_Price 加 6 个计算列
+
+**Table view**，Data 面板点 `Part_Price`，Table tools > **New column**，把公式栏里的 `Column =` 全删掉，粘贴整段（第一行就是列名），回车。按 4.1 到 4.6 的顺序建，后面的列要用前面的列。出现红色报错就停下来，把报错发我。
+
+### 4.1 `Fcst Manual Saving USD`
+
+```dax
+Fcst Manual Saving USD =
+VAR pn = Part_Price[Part PN]
+RETURN
+    SUMX (
+        FILTER ( Actions, Actions[Part PN] = pn && Actions[Is Open] = "Y" ),
+        Actions[Expected Saving USD]
+    )
+```
+
+### 4.2 `Fcst Stage`
+
+```dax
+Fcst Stage =
+SWITCH (
+    TRUE (),
+    NOT ISBLANK ( Part_Price[Fcst Manual Saving USD] ), "Action log",
+    Part_Price[Best Case Basis] = "Cheaper China source" && Part_Price[Ann Qty 2027] > 0, Part_Price[Best China Status]
+)
+```
+
+### 4.3 `Ann Fcst Saving USD`
+
+```dax
+Ann Fcst Saving USD =
+SWITCH (
+    TRUE (),
+    Part_Price[Fcst Stage] = "Action log", Part_Price[Fcst Manual Saving USD],
+    NOT ISBLANK ( Part_Price[Fcst Stage] ),
+        Part_Price[Ann Qty 2027] * ( Part_Price[Current Price USD] - Part_Price[Best China Price USD] )
+)
+```
+
+### 4.4 `Fcst FA Delivery`
+
+```dax
+Fcst FA Delivery =
+VAR pn = Part_Price[Part PN]
+VAR vc = Part_Price[Best China Vendor No]
+RETURN
+    IF (
+        Part_Price[Fcst Stage] = "FA open",
+        MAXX (
+            FILTER (
+                Open_PO,
+                Open_PO[Part PN] = pn
+                    && Open_PO[Vendor Number] = vc
+                    && Open_PO[Storage Location] = "S2FA"
+            ),
+            Open_PO[Delivery Date]
+        )
+    )
+```
+
+### 4.5 `Fcst Initiative`
+
+```dax
+Fcst Initiative =
+VAR stage = Part_Price[Fcst Stage]
+VAR pn = Part_Price[Part PN]
+RETURN
+    SWITCH (
+        TRUE (),
+        ISBLANK ( stage ), BLANK (),
+        stage = "Action log",
+            MAXX (
+                TOPN (
+                    1,
+                    FILTER (
+                        Actions,
+                        Actions[Part PN] = pn
+                            && Actions[Is Open] = "Y"
+                            && NOT ISBLANK ( Actions[Expected Saving USD] )
+                    ),
+                    Actions[Expected Saving USD], DESC,
+                    Actions[Action ID], ASC
+                ),
+                Actions[Initiative]
+            ),
+        LOOKUPVALUE ( Fcst_Stage[Initiative], Fcst_Stage[Stage], stage )
+    )
+```
+
+### 4.6 `Fcst Period`
+
+```dax
+Fcst Period =
+VAR stage = Part_Price[Fcst Stage]
+VAR pn = Part_Price[Part PN]
+VAR fa = Part_Price[Fcst FA Delivery]
+VAR lead = LOOKUPVALUE ( Fcst_Stage[Days After FA], Fcst_Stage[Stage], "FA open" )
+VAR done = IF ( NOT ISBLANK ( fa ), fa + lead )
+RETURN
+    SWITCH (
+        TRUE (),
+        ISBLANK ( stage ), BLANK (),
+        stage = "Action log",
+            MAXX (
+                TOPN (
+                    1,
+                    FILTER (
+                        Actions,
+                        Actions[Part PN] = pn
+                            && Actions[Is Open] = "Y"
+                            && NOT ISBLANK ( Actions[Expected Saving USD] )
+                    ),
+                    Actions[Expected Saving USD], DESC,
+                    Actions[Action ID], ASC
+                ),
+                Actions[Fcst Period]
+            ),
+        stage = "FA open" && NOT ISBLANK ( done ),
+            SWITCH (
+                TRUE (),
+                done < DATE ( 2027, 7, 1 ), "2027 H1",
+                done < DATE ( 2028, 1, 1 ), "2027 H2",
+                done < DATE ( 2028, 7, 1 ), "2028 H1",
+                "2028 H2"
+            ),
+        LOOKUPVALUE ( Fcst_Stage[Default Period], Fcst_Stage[Stage], stage )
+    )
+```
+
+建完以后：`Ann Fcst Saving USD` 和 `Fcst Manual Saving USD` 的 Format 选 Currency（$ English (United States)），小数 0 位；`Fcst FA Delivery` 的 Format 选一个短日期格式。
+
+---
+
+## 第 5 部分：对数（查询和列）
+
+左边 **DAX query view**，新开一个 tab，粘贴，**Run**。
+
+```dax
+EVALUATE
+    ROW (
+        "Action rows", COUNTROWS ( Actions ),
+        "Open actions", COUNTROWS ( FILTER ( Actions, Actions[Is Open] = "Y" ) ),
+        "Open, part in model", COUNTROWS ( FILTER ( Actions, Actions[Is Open] = "Y" && Actions[In Model] = "Y" ) ),
+        "Parts with a forecast", COUNTROWS ( FILTER ( Part_Price, NOT ISBLANK ( Part_Price[Fcst Stage] ) ) ),
+        "Forecast saving", SUM ( Part_Price[Ann Fcst Saving USD] )
+    )
+
+EVALUATE
+    SUMMARIZECOLUMNS (
+        Actions[Is Open],
+        Actions[Initiative],
+        Actions[Fcst Period],
+        "Rows", COUNTROWS ( Actions )
+    )
+    ORDER BY Actions[Is Open], Actions[Initiative], Actions[Fcst Period]
+
+EVALUATE
+    SUMMARIZECOLUMNS (
+        Part_Price[Fcst Initiative],
+        Part_Price[Fcst Stage],
+        Part_Price[Fcst Period],
+        "Parts", COUNTROWS ( Part_Price ),
+        "Saving", SUM ( Part_Price[Ann Fcst Saving USD] )
+    )
+    ORDER BY Part_Price[Fcst Initiative], Part_Price[Fcst Stage], Part_Price[Fcst Period]
+
+EVALUATE
+    TOPN (
+        5,
+        SELECTCOLUMNS (
+            FILTER ( Part_Price, NOT ISBLANK ( Part_Price[Fcst Stage] ) ),
+            "Part PN", Part_Price[Part PN],
+            "Stage", Part_Price[Fcst Stage],
+            "Vendor", Part_Price[Best China Vendor],
+            "Current price", Part_Price[Current Price USD],
+            "Best China price", Part_Price[Best China Price USD],
+            "FA delivery", Part_Price[Fcst FA Delivery],
+            "Period", Part_Price[Fcst Period],
+            "Saving", Part_Price[Ann Fcst Saving USD]
+        ),
+        [Saving], DESC
+    )
+    ORDER BY [Saving] DESC
+```
+
+**Result 1**
+
+| 列 | 应该是 |
+|---|---|
+| Action rows | 266 |
+| Open actions | 33 |
+| Open, part in model | 20 |
+| Parts with a forecast | 241 |
+| Forecast saving | 4,307,074.60 |
+
+**Result 2**（加起来 266）
+
+| Is Open | Initiative | Fcst Period | Rows |
+|---|---|---|---|
+| N | Alternative supplier qualification | 2027 H1 | 155 |
+| N | Supplier price negotiation | 2027 H1 | 78 |
+| Y | Alternative supplier qualification | 2028 H2 | 3 |
+| Y | Design / process cost reduction | 2027 H1 | 4 |
+| Y | Design / process cost reduction | 2028 H2 | 21 |
+| Y | Supplier price negotiation | 2028 H2 | 5 |
+
+**Result 3**（第一行是没有 forecast 的 833 个 PN，三列都是空的）
+
+| Fcst Initiative | Fcst Stage | Fcst Period | Parts | Saving |
+|---|---|---|---|---|
+| （空） | （空） | （空） | 833 | （空） |
+| Alternative supplier qualification | FA done | 2027 H1 | 10 | 370,753.14 |
+| Alternative supplier qualification | FA open | 2027 H1 | 52 | 1,107,600.91 |
+| Alternative supplier qualification | FA open | 2027 H2 | 6 | 184,373.47 |
+| Scale price / volume allocation | In production | 2027 H1 | 89 | 1,123,334.75 |
+| Supplier transition / localization | Quote only | 2028 H1 | 84 | 1,521,012.32 |
+
+**Result 4**
+
+| Part PN | Stage | Vendor | Current price | Best China price | FA delivery | Period | Saving |
+|---|---|---|---|---|---|---|---|
+| 103097667 | In production | SEED TECHNOLOGIES CORP LTD | 372.60 | 207.74 | （空） | 2027 H1 | 269,052.83 |
+| 103158649 | FA open | ZHONGNAN EQUIPMENT COMPANY LTD | 81,942.43 | 57,005.00 | 23 Dec 2026 | 2027 H1 | 224,436.86 |
+| 102742955 | Quote only | TURNXON PRECISION CO., LIMITED | 4,440.27 | 2,378.50 | （空） | 2028 H1 | 204,115.23 |
+| 103155087 | FA open | DONGGUAN POOWARD PRECISION | 2,815.65 | 2,308.00 | 4 Mar 2027 | 2027 H1 | 184,278.32 |
+| 102990438 | FA done | SEED TECHNOLOGIES CORP LTD | 326.92 | 246.00 | （空） | 2027 H1 | 153,099.11 |
+
+落在 2027 H2 的 6 个 FA：103178908（FA 23 Apr 2027）、103141158（2 Apr）、103254352（10 May）、101407450（30 Jun）、103298529（27 Apr）、103273019（20 Jul）。
+
+---
+
+## 第 6 部分：19 个度量值
+
+**DAX query view**，再开一个 tab，粘贴下面整段（DEFINE 和三个 EVALUATE 一起）。
+
+```dax
+DEFINE
+    // ===== v9 Forecast 2027 / 2028: roadmap, timeline, headline =====
+    // Pipeline on parts in the model: SAP stage of the cheapest China source, or Expected Saving from the action log.
+    // Follows the Roadmap (initiative) and Roadmap_Period (half-year) axes.
+    MEASURE '_Measures'[Fcst Pipeline In Model] =
+        VAR ini = VALUES ( Roadmap[Initiative] )
+        VAR per = VALUES ( Roadmap_Period[Period] )
+        RETURN
+            CALCULATE (
+                SUM ( Part_Price[Ann Fcst Saving USD] ),
+                KEEPFILTERS ( TREATAS ( ini, Part_Price[Fcst Initiative] ) ),
+                KEEPFILTERS ( TREATAS ( per, Part_Price[Fcst Period] ) )
+            )
+    // Expected Saving typed on open actions whose part is not in the model (no PN, or a PN outside the iCruise BOMs)
+    MEASURE '_Measures'[Fcst Pipeline Outside Model] =
+        VAR ini = VALUES ( Roadmap[Initiative] )
+        VAR per = VALUES ( Roadmap_Period[Period] )
+        VAR comm = VALUES ( Commodity_Order[Commodity] )
+        RETURN
+            IF (
+                "N" IN VALUES ( PN_Scope[Top 80%] ),
+                SUMX (
+                    FILTER (
+                        ALL ( Actions ),
+                        Actions[Is Open] = "Y"
+                            && Actions[In Model] = "N"
+                            && Actions[Initiative] IN ini
+                            && Actions[Fcst Period] IN per
+                            && COALESCE ( Actions[Commodity], "Not classified" ) IN comm
+                    ),
+                    Actions[Expected Saving USD]
+                )
+            )
+    // Current PPV sits in the first roadmap row (Sort 1), period 2027 H1
+    MEASURE '_Measures'[Fcst Secured] =
+        IF (
+            1 IN VALUES ( Roadmap[Sort] ) && "2027 H1" IN VALUES ( Roadmap_Period[Period] ),
+            [Saving Now]
+        )
+    MEASURE '_Measures'[Roadmap Saving] = [Fcst Secured] + [Fcst Pipeline In Model] + [Fcst Pipeline Outside Model]
+    MEASURE '_Measures'[Roadmap Saving %] = DIVIDE ( [Roadmap Saving], [Baseline PPX 2027] )
+    // Headline: these ignore clicks on the roadmap visuals, and follow PN Scope and Commodity
+    MEASURE '_Measures'[Forecast Saving 2027] =
+        CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap ), REMOVEFILTERS ( Roadmap_Period ), Roadmap_Period[Year] = "2027" )
+    MEASURE '_Measures'[Forecast Saving 2027 %] = DIVIDE ( [Forecast Saving 2027], [Baseline PPX 2027] )
+    MEASURE '_Measures'[Forecast Saving 2028] =
+        CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap ), REMOVEFILTERS ( Roadmap_Period ), Roadmap_Period[Year] = "2028" )
+    MEASURE '_Measures'[Forecast Saving 2028 %] = DIVIDE ( [Forecast Saving 2028], [Baseline PPX 2027] ) + 0
+    MEASURE '_Measures'[Cumulative Annualized Saving] =
+        CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap ), REMOVEFILTERS ( Roadmap_Period ) )
+    MEASURE '_Measures'[Cumulative Annualized Saving %] = DIVIDE ( [Cumulative Annualized Saving], [Baseline PPX 2027] )
+    // Parts with a forecast action
+    MEASURE '_Measures'[Roadmap Parts] =
+        VAR ini = VALUES ( Roadmap[Initiative] )
+        VAR per = VALUES ( Roadmap_Period[Period] )
+        RETURN
+            CALCULATE (
+                COUNTROWS ( Part_Price ),
+                KEEPFILTERS ( TREATAS ( ini, Part_Price[Fcst Initiative] ) ),
+                KEEPFILTERS ( TREATAS ( per, Part_Price[Fcst Period] ) )
+            )
+    // Open rows in the action log that have no Expected Saving yet
+    MEASURE '_Measures'[Roadmap Open Log Actions] =
+        VAR ini = VALUES ( Roadmap[Initiative] )
+        VAR per = VALUES ( Roadmap_Period[Period] )
+        VAR comm = VALUES ( Commodity_Order[Commodity] )
+        RETURN
+            COUNTROWS (
+                FILTER (
+                    ALL ( Actions ),
+                    Actions[Is Open] = "Y"
+                        && ISBLANK ( Actions[Expected Saving USD] )
+                        && Actions[Initiative] IN ini
+                        && Actions[Fcst Period] IN per
+                        && COALESCE ( Actions[Commodity], "Not classified" ) IN comm
+                )
+            )
+    MEASURE '_Measures'[Roadmap Status] =
+        VAR s = SELECTEDVALUE ( Roadmap[Status] )
+        VAR rowAll = CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap_Period ) )
+        VAR n = [Roadmap Open Log Actions]
+        RETURN
+            IF (
+                ISINSCOPE ( Roadmap[Initiative] ),
+                SWITCH (
+                    TRUE (),
+                    NOT ISBLANK ( [Roadmap Saving] ), s,
+                    ISBLANK ( rowAll ) && n > 0, "Not quantified yet: " & n & " open actions"
+                )
+            )
+    MEASURE '_Measures'[Roadmap Status Color] =
+        VAR s = [Roadmap Status]
+        RETURN
+            SWITCH (
+                TRUE (),
+                ISBLANK ( s ), BLANK (),
+                s = "Completed", "#D9E2F3",
+                s = "In progress", "#DCEBFA",
+                s = "Qualification pending", "#FFF1CC",
+                s = "Planned", "#DFF3F0",
+                "#EEEEEE"
+            )
+    // Timeline matrix: every initiative x half-year cell exists (0 when empty) so that all rows and columns show
+    MEASURE '_Measures'[TL Value] =
+        IF (
+            ISINSCOPE ( Roadmap[Initiative] ) && ISINSCOPE ( Roadmap_Period[Period] ),
+            [Roadmap Saving %] + 0,
+            [Roadmap Saving %]
+        )
+    MEASURE '_Measures'[TL Color] =
+        VAR k = SELECTEDVALUE ( Roadmap_Period[Sort] )
+        VAR i = SELECTEDVALUE ( Roadmap[Sort] )
+        VAR v = [Roadmap Saving]
+        VAR later = CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap_Period ), Roadmap_Period[Sort] > k )
+        VAR rowAll = CALCULATE ( [Roadmap Saving], REMOVEFILTERS ( Roadmap_Period ) )
+        VAR logOpen = CALCULATE ( [Roadmap Open Log Actions], REMOVEFILTERS ( Roadmap_Period ) )
+        RETURN
+            IF (
+                ISINSCOPE ( Roadmap[Initiative] ) && ISINSCOPE ( Roadmap_Period[Period] ),
+                SWITCH (
+                    TRUE (),
+                    NOT ISBLANK ( v ) && i = 1 && k = 1, "#1F3864",
+                    NOT ISBLANK ( v ) && k <= 2, "#2A78D6",
+                    NOT ISBLANK ( v ), "#168980",
+                    NOT ISBLANK ( later ), "#D5E4F6",
+                    ISBLANK ( rowAll ) && logOpen > 0, "#E6E6E6",
+                    "#F4F5F7"
+                )
+            )
+    MEASURE '_Measures'[TL Font Color] =
+        VAR c = [TL Color]
+        RETURN
+            IF ( NOT ISBLANK ( c ), IF ( NOT ISBLANK ( [Roadmap Saving] ), "#FFFFFF", c ) )
+    MEASURE '_Measures'[Roadmap Subtitle] =
+        "2027 forecast " & FORMAT ( [Forecast Saving 2027 %], "0.00%" )
+            & " (" & FORMAT ( [Forecast Saving 2027], "$#,##0" ) & ")  |  2028 adds "
+            & FORMAT ( [Forecast Saving 2028 %], "0.00%" )
+            & " (" & FORMAT ( COALESCE ( [Forecast Saving 2028], 0 ), "$#,##0" ) & ")  |  cumulative annualized "
+            & FORMAT ( [Cumulative Annualized Saving %], "0.00%" )
+            & " (" & FORMAT ( [Cumulative Annualized Saving], "$#,##0" ) & ")"
+
+EVALUATE
+    ROW (
+        "PPX 2027", [Baseline PPX 2027],
+        "Current PPV", [Saving Now],
+        "Current PPV %", [Saving Now %],
+        "Forecast 2027", [Forecast Saving 2027],
+        "Forecast 2027 %", [Forecast Saving 2027 %],
+        "Forecast 2028", [Forecast Saving 2028],
+        "Forecast 2028 %", [Forecast Saving 2028 %],
+        "Cumulative", [Cumulative Annualized Saving],
+        "Cumulative %", [Cumulative Annualized Saving %],
+        "Parts", [Roadmap Parts],
+        "Subtitle", [Roadmap Subtitle]
+    )
+
+EVALUATE
+    SUMMARIZECOLUMNS (
+        Roadmap[Initiative],
+        Roadmap_Period[Period],
+        "Saving", [Roadmap Saving],
+        "Parts", [Roadmap Parts],
+        "Open log actions", [Roadmap Open Log Actions],
+        "Cell color", [TL Color]
+    )
+    ORDER BY Roadmap[Initiative], Roadmap_Period[Period]
+
+EVALUATE
+    SUMMARIZECOLUMNS (
+        Roadmap_Period[Horizon],
+        Roadmap[Initiative],
+        "Status", [Roadmap Status],
+        "Parts", [Roadmap Parts],
+        "Saving", [Roadmap Saving],
+        "Saving %", [Roadmap Saving %]
+    )
+    ORDER BY Roadmap_Period[Horizon] DESC, Roadmap[Initiative]
+```
+
+1. 先点 **Run**。这时度量值只存在于这个查询里，模型还没变。把 Result 1 到 3 和下面对一遍。
+2. 对上以后，点编辑器上方的 **Update model with changes (19)**，确认。
+
+**Result 1**
+
+| 列 | 应该是 |
+|---|---|
+| PPX 2027 | 71,209,142.37 |
+| Current PPV | 2,928,131.52 |
+| Current PPV % | 0.0411 |
+| Forecast 2027 | 5,714,193.79 |
+| Forecast 2027 % | 0.0802 |
+| Forecast 2028 | 1,521,012.32 |
+| Forecast 2028 % | 0.0214 |
+| Cumulative | 7,235,206.12 |
+| Cumulative % | 0.1016 |
+| Parts | 241 |
+| Subtitle | 2027 forecast 8.02% ($5,714,194)  \|  2028 adds 2.14% ($1,521,012)  \|  cumulative annualized 10.16% ($7,235,206) |
+
+**Result 2**（20 行，5 个 initiative 各 4 个半年；这里只列有数或颜色特别的格子，没列出来的格子 Saving 为空、颜色是 #F4F5F7）
+
+| Initiative | Period | Saving | Parts | Open log actions | Cell color |
+|---|---|---|---|---|---|
+| Alternative supplier qualification | 2027 H1 | 1,478,354.05 | 62 | | #2A78D6 |
+| Alternative supplier qualification | 2027 H2 | 184,373.47 | 6 | | #2A78D6 |
+| Alternative supplier qualification | 2028 H2 | | | 3 | #F4F5F7 |
+| Design / process cost reduction | 2027 H1 | | | 4 | #E6E6E6 |
+| Design / process cost reduction | 2027 H2 | | | | #E6E6E6 |
+| Design / process cost reduction | 2028 H1 | | | | #E6E6E6 |
+| Design / process cost reduction | 2028 H2 | | | 21 | #E6E6E6 |
+| Scale price / volume allocation | 2027 H1 | 1,123,334.75 | 89 | | #2A78D6 |
+| Supplier price negotiation | 2027 H1 | 2,928,131.52 | | | #1F3864 |
+| Supplier price negotiation | 2028 H2 | | | 5 | #F4F5F7 |
+| Supplier transition / localization | 2027 H1 | | | | #D5E4F6 |
+| Supplier transition / localization | 2027 H2 | | | | #D5E4F6 |
+| Supplier transition / localization | 2028 H1 | 1,521,012.32 | 84 | | #168980 |
+
+**Result 3**（6 行）
+
+| Horizon | Initiative | Status | Parts | Saving | Saving % |
+|---|---|---|---|---|---|
+| Short term · 2027 | Alternative supplier qualification | Qualification pending | 68 | 1,662,727.52 | 0.0233 |
+| Short term · 2027 | Design / process cost reduction | Not quantified yet: 4 open actions | | | |
+| Short term · 2027 | Scale price / volume allocation | In progress | 89 | 1,123,334.75 | 0.0158 |
+| Short term · 2027 | Supplier price negotiation | Completed | | 2,928,131.52 | 0.0411 |
+| Long term · 2028 | Design / process cost reduction | Not quantified yet: 21 open actions | | | |
+| Long term · 2028 | Supplier transition / localization | Planned | 84 | 1,521,012.32 | 0.0214 |
+
+---
+
+## 第 7 部分：格式
+
+Data 面板在 `_Measures` 下面点度量值，上面 **Measure tools** 里设。
+
+| 度量值 | Format |
+|---|---|
+| Forecast Saving 2027、Forecast Saving 2028、Cumulative Annualized Saving、Roadmap Saving、Fcst Pipeline In Model、Fcst Pipeline Outside Model、Fcst Secured | Currency，$ English (United States)，小数 0 位 |
+| Forecast Saving 2027 %、Cumulative Annualized Saving %、Roadmap Saving %、TL Value | Percentage，小数 2 位 |
+| Forecast Saving 2028 % | Custom，`+0.00%;-0.00%;0.00%`（显示成 +2.14%） |
+| Roadmap Parts、Roadmap Open Log Actions | Whole number |
+| 其余 5 个（Status、颜色、Subtitle） | 文本，不用设 |
+
+---
+
+## 第 8 部分：改 Overview
+
+位置和大小都在 Format > **General** > Properties 里填。改完以后的 Overview：
+
+| Visual | Horizontal | Vertical | Width | Height | 怎么来的 |
+|---|---|---|---|---|---|
+| 标题、KPI 卡、PN Scope、Commodity | 不变 | | | | KPI 卡改字段 |
+| Cost per tool | 18 | 193 | 561 | 282 | 不动 |
+| Action timeline | 590 | 194 | 670 | 232 | 新建 |
+| Savings by commodity | 18 | 487 | 561 | 210 | 只把宽度从 470 改成 561 |
+| Action summary | 590 | 436 | 670 | 261 | 新建 |
+| View full action log 按钮 | 1094 | 440 | 160 | 24 | 新建 |
+
+### 8.1 先准备 Action Roadmap 页
+
+右键下面的页签 `Actions`（隐藏的空页），取消 **Hide page**，双击改名 `Action Roadmap`，拖到 `Overview` 右边。
+
+### 8.2 把 3 个 visual 挪过去
+
+在 Overview 上按住 Ctrl 点选：月度图（Cost simulation by price snapshot）、它右上角的 **Year** 切片器、右下角的 **Next steps** 表。Ctrl+X，切到 `Action Roadmap` 页，Ctrl+V。位置第 9 部分再排。剪切粘贴会带着 visual 自己的筛选（Next steps 的 Action Due in 30 Days = 1、Year 选中的年份）。
+
+### 8.3 KPI 卡
+
+1. 选中第一排卡片。Build visual 的 **Data** 里删掉 `PPV %` 和 `Cost 2027 Now`，加上 `Forecast Saving 2027 %`、`Forecast Saving 2028 %`、`Cumulative Annualized Saving %`。
+2. 拖成这个顺序，双击改显示名：
+
+| 顺序 | 字段 | 显示名 |
+|---|---|---|
+| 1 | Baseline PPX 2027 | PPX 2027 |
+| 2 | Saving Now | Current PPV |
+| 3 | Forecast Saving 2027 % | 2027 forecast savings % |
+| 4 | Forecast Saving 2028 % | 2028 forecast savings % |
+| 5 | Cumulative Annualized Saving % | Cumulative annualized % |
+
+3. 加小字：Format visual > Visual > **Reference labels**，Apply settings to 的 Series 选一张卡，点 **Add label**，选字段。5 张卡各加一个：
+
+| 卡 | Reference label 的字段 | 显示成 |
+|---|---|---|
+| PPX 2027 | Cost 2027 Now | Cost at current prices 68.28M |
+| Current PPV | Saving Now % | of PPX 2027 4.11% |
+| 2027 forecast savings % | Forecast Saving 2027 | incl. current PPV $5.71M |
+| 2028 forecast savings % | Forecast Saving 2028 | added by 2028 actions $1.52M |
+| Cumulative annualized % | Cumulative Annualized Saving | 2027 + 2028 $7.24M |
+
+   Label 的标题默认是字段名，在 label 的 Title 里改成表里的文字；金额的 4 个 label，Value 的 Display units 选 Millions，小数 2 位。这样原来的 PPV % 和 Cost 2027 Now 还在，新卡同时有百分比和金额。
+4. 如果你这个版本的卡片里找不到 Reference labels：把 `Saving Now %` 加回 Data（一共 6 张卡），Format > Layout 里把列数改成 6，标签字号调到 9。
+
+### 8.4 Action timeline（中间右边）
+
+1. 点一下空白处，Visualizations 里点 **Matrix**，按上面的表填位置。
+2. **Rows**：`Roadmap[Initiative]`。**Columns**：`Roadmap_Period[Year]`，下面再放 `Roadmap_Period[Period]`。**Values**：`TL Value`，双击改名 `% of PPX`。
+3. Visual 右上角 **Drill on** 选 `Columns`，点 **Expand all down one level in the hierarchy**（向下分叉的箭头）。列头变成两层：2027 下面是 2027 H1、2027 H2、Total，2028 同理，最右边是 Total。
+4. Format visual > Visual：
+   - **Cell elements**，Apply settings to 选 `% of PPX`：打开 **Background color**，点 fx，Format style 选 **Field value**，字段选 `TL Color`，Apply to 选 **Values only**，OK。再打开 **Font color**，同样做，字段选 `TL Font Color`。
+   - **Specific column**，选 `% of PPX`，Values 的 Alignment 选 Center。
+   - **Column subtotals** 和 **Row subtotals** 保持 On（要每年的小计、最右边的 Total 和最下面的 Total 行）。
+   - Values、Column headers、Row headers 的字体改成 Arial 9（或者用 Format painter 从 Savings by commodity 表刷过来，再把 Totals 打开）。
+5. Format visual > General > **Title**：Text 填 `Action timeline and savings contribution: 2027 vs 2028 (% of PPX 2027, annualized)`，Arial，Bold。**Subtitle** 打开，Text 旁边点 fx，Format style 选 Field value，字段选 `Roadmap Subtitle`。Effects > Shadow 打开，和其他 visual 一致。
+6. 列宽拖一下：Initiative 约 205，其余每列约 60。
+
+**检查**：5 行加 Total。深蓝格 4.11%（Supplier price negotiation，2027 H1）；蓝格 1.58%、2.08%、0.26%；绿格 2.14%（Supplier transition，2028 H1），它左边两格是浅蓝（进行中）；Design / process 一行 4 格浅灰；Total 行 7.77%、0.26%、8.02%、2.14%、（空）、2.14%、10.16%。空格子里的 0.00% 字和底色一样，看不见。
+
+### 8.5 Action summary（右下）
+
+1. 新建 **Matrix**，按表填位置。
+2. **Rows**：`Roadmap_Period[Horizon]`，下面放 `Roadmap[Initiative]`。**Values** 依次放并改名：
+
+| 字段 | 显示名 |
+|---|---|
+| Roadmap Status | Status |
+| Roadmap Parts | Parts |
+| Roadmap Saving | Expected savings ($) |
+| Roadmap Saving % | Expected savings (%) |
+
+3. **Drill on** 选 `Rows`，点 **Expand all down one level in the hierarchy**，每个 horizon 下面展开 initiative。
+4. Format visual > Visual：
+   - **Row headers** > Options：Stepped layout 保持 On。**Row subtotals** 保持 On（Horizon 那一行显示小计，最下面是 Total）。
+   - **Cell elements**，Apply settings to 选 `Status`：Background color > fx > Field value > `Roadmap Status Color`。
+   - **Cell elements**，Apply settings to 选 `Expected savings (%)`：打开 **Data bars**（颜色 #8FB7E8）。这就是 mock 里 Action savings contribution 的条。
+   - 字体 Arial 9；Values 的 Text wrap 打开。
+5. Title：`Action summary: completing in 2027 and 2028`，Arial，Bold，Shadow 打开。
+
+**检查**：
+
+| 行 | Status | Parts | Expected savings ($) | (%) |
+|---|---|---|---|---|
+| Short term · 2027 | | 157 | $5,714,194 | 8.02% |
+| Supplier price negotiation | Completed | | $2,928,132 | 4.11% |
+| Scale price / volume allocation | In progress | 89 | $1,123,335 | 1.58% |
+| Alternative supplier qualification | Qualification pending | 68 | $1,662,728 | 2.33% |
+| Design / process cost reduction | Not quantified yet: 4 open actions | | | |
+| Long term · 2028 | | 84 | $1,521,012 | 2.14% |
+| Supplier transition / localization | Planned | 84 | $1,521,012 | 2.14% |
+| Design / process cost reduction | Not quantified yet: 21 open actions | | | |
+| Total | | 241 | $7,235,206 | 10.16% |
+
+三行小计和 KPI 卡的 8.02%、+2.14%、10.16% 一一对应。
+
+### 8.6 按钮
+
+Insert > **Buttons** > Blank，按表填位置（压在 Action summary 标题那一行的右边）。Format > Button > Style > Text 打开，填 `View full action log →`，Arial 9；**Action** 打开，Type 选 Page navigation，Destination 选 `Action Roadmap`。
+
+### 8.7 Savings by commodity
+
+选中表，General > Properties > Width 改成 561。别的不动。
+
+---
+
+## 第 9 部分：排 Action Roadmap 页
+
+| Visual | Horizontal | Vertical | Width | Height |
+|---|---|---|---|---|
+| 标题 | 0 | 0 | 1280 | 41 |
+| Forecast actions by part（新建） | 18 | 49 | 760 | 330 |
+| 月度图（挪过来的） | 790 | 49 | 472 | 330 |
+| Year 切片器（挪过来的） | 1100 | 49 | 162 | 55 |
+| Action log: open actions（新建） | 18 | 388 | 620 | 318 |
+| Next steps（挪过来的） | 650 | 388 | 612 | 318 |
+
+**这一页不要放 PN Scope 和 Commodity 切片器**，它们会把没填 PN 的 action 藏掉（和最早 Actions 页的规矩一样）。
+
+1. 标题：回 Overview 点标题，Ctrl+C，到这一页 Ctrl+V，把文字改成 `iCruise 2027 Cost Reduction - Action Roadmap`。
+2. 把挪过来的 3 个 visual 按表填位置。
+3. **Forecast actions by part**：新建 **Table**，Columns 依次放并改名：
+
+| 字段 | 显示名 |
+|---|---|
+| Part_Price[Part PN]（选 Don't summarize） | Part PN |
+| Part_Price[Part Description] | Description |
+| Part_Price[Fcst Initiative] | Initiative |
+| Part_Price[Fcst Stage] | Stage |
+| Part_Price[Best China Vendor] | China vendor |
+| PN Current Price | Current price |
+| PN Best China Price | Best China price |
+| Part_Price[Fcst FA Delivery]（字段下拉里选 Fcst FA Delivery，不要 Date Hierarchy） | FA delivery |
+| Part_Price[Fcst Period] | Lands in |
+| Fcst Pipeline In Model | Expected saving |
+
+   点表头 `Expected saving` 从大到小排。Totals 打开。Title：`Forecast actions by part (right-click a part > Drill through > PN Detail)`。
+   **检查**：241 行，合计 $4,307,075，前 5 行就是第 5 部分 Result 4 的那 5 个 PN。
+4. **Action log: open actions**：新建 **Table**，Columns 依次放：`Actions[Action]`、`Actions[Part PN]`（Don't summarize）、`Actions[Vendor Name]`、`Actions[Initiative]`、`Actions[Owner]`、`Actions[Due Date]`、`Actions[Status]`、`Actions[Next Step]`、`Actions[Expected Saving USD]`。Filters on this visual：把 `Actions[Is Open]` 拖进来，勾 `Y`。Title：`Action log: open actions`。
+   **检查**：33 行。
+
+存盘。
+
+---
+
+## 第 10 部分：整页对数
+
+**PN Scope = All PNs，Commodity 不选**：卡片 PPX 2027 $71.21M；Current PPV $2.93M（4.11%）；2027 forecast savings % 8.02%（$5.71M）；2028 forecast savings % +2.14%（$1.52M）；Cumulative annualized % 10.16%（$7.24M）。Timeline 和 summary 同 8.4、8.5 的检查。
+
+**PN Scope 切到 Top 80% PNs**：$56.96M；$2.20M（3.87%）；7.17%（$4.08M）；+1.46%（$0.83M）；8.63%（$4.91M）。Summary：2027 小计 36 个零件，2028 小计 12 个，Total 48。
+
+**PN Scope 切回 All PNs，Commodity 选 Mechanical**：$37.71M；$2.06M（5.46%）；12.71%（$4.79M）；+3.94%（$1.49M）；16.66%（$6.28M）。Summary：144、81、Total 225；Design / process 两行变成 4 和 13 个 open actions。
+
+**点 Savings by commodity 表里的 Electronics 一行**：timeline 和 summary 跟着变：Supplier price negotiation $179,683，Scale price / volume allocation $38,845（8 个零件），Supplier transition / localization $8,207（1 个），Total $226,735（1.00%）。再点一下取消。
+
+**点 summary 里的某一行**：timeline 只剩这一行，KPI 卡不变。
+
+**点 View full action log**（按住 Ctrl 点）：跳到 Action Roadmap 页。
+
+对完把切片器恢复成 All PNs、Commodity 不选，存盘。之后可以正常 Refresh。
+
+---
+
+## 以后怎么维护
+
+1. **Refresh 照常**。阶段、FA 到货日、金额都会跟着 SQL 重算。FA 收完、量产 PO 进了 last 3 PO 以后，那部分金额会自己从 forecast 挪到 current PPV。
+2. **改假设**：Table view 点 `Fcst_Stage`，在公式栏里改。比如把 Quote only 的 Default Period 改成 `2028 H2`，或把 FA open 的 Days After FA 从 90 改成 120。
+3. **改名字和状态**：点 `Roadmap`，在公式栏里改 Status（比如把 Design / process 改成 Engineering review）。Initiative 的名字如果要改，三个地方要一起改、写法完全一样：`Roadmap`、`Fcst_Stage`、Actions 查询里的 `Five`。
+4. **手填金额**：Excel Actions 表的 Expected Saving USD，存盘后 Refresh。一个 initiative 只要有一行有了金额，summary 里它显示的就是金额和状态，`Not quantified yet` 的提示不再出现；还没填的行到 Action Roadmap 页的 open action 表里看（Expected Saving USD 是空的那些）。
+5. **年份是写死的**：2027 H1 到 2028 H2 出现在 `Roadmap_Period`、`Fcst Period` 列、Actions 查询、`Forecast Saving 2027 / 2028` 四个地方，以后换年份要一起改。
+
+## 局限
+
+1. Forecast 是按报价和 PO 价算的全量假设：每个零件 100% 转到最便宜的中国来源，没有成功率折扣，也没有按 vendor 份额封顶（China_Settings 里的 25% 上限现在只在 Best Price (China) 页显示，不参与算价）。
+2. 全年口径，不按落地月份折算：一个 Dec 2027 才完成的 action，也按全年金额算进 2027。
+3. 2028 用的是 2027 的用量和 PPX。
+4. 点 Cost per tool 里的某个 tool，forecast 不跟着变（和现在的 KPI 卡一样，forecast 是按 PN 算的，没有拆到 BOM）。
+5. 阶段是按 PO 历史推出来的，不是 QM 的认证状态。
+6. PN 不在模型里的手填金额只在 PN Scope = All PNs 时计入，按 Actions 表的 Commodity 列归类（空的算 Not classified）。
+
+## 顺带发现
+
+1. **Drusilla 截图上的 PPV 是 $2.50M / 3.51%，这个文件 14 Dec 13:28 刷新后是 $2.93M / 4.11%**（Mechanical 从 $1.64M 变成 $2.06M）。上面所有对数按文件里的数。
+2. **Action log 那 3 格错位还在**（v6 指南第 1 部分）：Mitsubishi centralizer 那行挂的是 102688956，VLV SFT 那行挂的是 103173533，SPLIT RING 那行没有 PN。
+3. Open action 里有 5 行没有 Lever，29 行没有 Due Date，33 行都没有 Status。Summary 里 Design / process 的 21 个 open actions 落在 2028，只是因为 Due Date 是空的。
+
+## 我验证了什么，没验证什么
+
+- **DAX 和 M 没有在 Power BI 里跑过。** 我这边没有能执行它们的引擎，所以第 5、6、10 部分的对数是必须做的。
+- **逻辑**：把这个 pbix 里的 28 张表导出来，用 Python 按 DAX 的写法逐 PN 算了一遍，上面所有对数都来自这份计算。
+- **语法和引用**：每个表名、列名、度量值名都和 pbix 里的模型对过（166 个度量值、374 列）；新名字没有重名；变量名没有和表名撞；括号、引号、VAR 和 RETURN 的配对用脚本检查过。
+- **写法有先例**：Part_Price 的计算列里用 FILTER 扫 Actions 和 Open_PO，和现有的 Has Action、Best China Status 一样；用不建关系的小表加 SWITCH 做坐标，和现有的 PN_Ladder、Saving_Basis 一样。
+- **页面步骤没有实际操作过。** 现有 visual 的位置、字段、筛选是从 pbix 的布局文件里读出来的；菜单的名字可能因 Power BI Desktop 的版本略有不同，尤其是卡片的 Reference labels 和矩阵的 Cell elements。
+
+# 6.75 iCruise CX-G Cost Project Plan：文件结构笔记（14 Dec 2026）
+
+来源：Jasper 14 Dec 2026 上传的 `6.75_iCruise_CX-G_Cost_Project_Plan.xlsx`。Travis Dawsey 2 Oct 2026 建，文件最后修改 14 Dec 2026，内容更新到 12/9 的周会。这是 iCruise CXG 15% Cost Reduction 项目的 action 源文件，每周在上面记更新。
+
+背景（14 Dec 下午 Jasper 确认）：2027 / 2028 forecast savings 先不做；之前 v9 指南用 Best China Price 算 expected saving 是错的；现在的重点是 action 相关的内容。本笔记只记录文件里有什么，没有任何设计决定。
+
+## 7 张表
+
+| Sheet | 内容 | 状态 |
+|---|---|---|
+| Action Plan | 核心。16 个 workstream，133 条 action | 在用，每周更新 |
+| Readiness Rating Summary | R0 到 R5 的定义；每月底各等级的 action 数（COUNTIF 取 Action Plan 的 I 列）；一张柱状图 | 上半部分在用，下半部分 "Saving opportunity, assuming all actions close" 没填完 |
+| PN List | PN 对应 action ID；用 XLOOKUP 从 Action Plan 带出 owner、due、comments；手填 Current Supplier、New Supplier、Target Savings % | 刚开头，只挂了 6 行 |
+| Savings Summary - 10.19.2026 | 每台工具的节省：13 个项目，落地季度、每台金额、节省百分比 | 19 Oct 的版本，和 Action Plan 没有公式关联 |
+| Procurement Review | 6 Nov 做的采购视角复盘：每条 action 的优先级（P1、P2、Support、Technical、Closed、Deferred、Context）和建议的下一步 | 衍生表，用公式引 Action Plan 的行 |
+| A3 Draft | A3 模板，只填了抬头和 problem statement | 基本是空的 |
+| Sheet1 | Status 的下拉选项：Complete、In Progress、On Hold、Kill、Not Started | 辅助 |
+
+A3 抬头：Sponsor 是 Haley Fournier、Lina Lin、Lyndsie Pettijohn；A3 Leader 是 Sarah Macias、Travis Dawsey、Zoe Liang Jingyi；Team 是 Ian Zang、Muthu Venkatesh、Drusilla Chong、Jimmy Garcia、Jiaqi Yu；Finance reviewer 是 Patrick Gaspard。
+
+## Action Plan 的结构
+
+列（第 2 行是表头，数据从第 3 行到第 169 行）：
+
+| 列 | 字段 | 说明 |
+|---|---|---|
+| A | x | 第 3 到 163 行都是 1，第 16 节的 5 行（165 到 169）是空的。用途没有确认 |
+| B | ID | 小数。整数是 workstream（1 到 16），x.1 / x.2 是子组，x.01 这种是 action。很多是公式 `=上一行+0.01` |
+| C | Focus | Technology 73、Procurement 48、Supply Chain 8、SQP 2，其余空 |
+| D | Activity | 文字。PN 写在这里面，没有单独的 PN 列 |
+| E | Owner | 自由文本，常常是多个人（"Ian/ Sarah / Zoe"） |
+| F | 30 Day Milestone | 36 行有 |
+| G | Due | 56 行有，其中真日期 32 个，其余是文字（EOM November、Q1 2027、Jan 2027、Nov、Kill、Complete、ON HOLD、N/A、4th Nov 2026） |
+| H | Status | Complete 28、In Progress 21、Kill 3、Not Started 3，其余空 |
+| I | Readiness Rating | 下拉，R0 到 R5；有条件格式上色 |
+| J | Latest Update | 48 行有，按日期倒序追加（12/9、12/2、11/24 ...），常带人名缩写（Dru、Aloy、SM） |
+| K | Former Updates | 102 行有，更早的记录 |
+| L 到 AL | 27 个月份列 | Oct 2026 到 Dec 2028。第 1 行是年份。一共只填了 19 格（13 行），绿色底 = 已完成的里程碑，灰色底 = 计划中 |
+
+三层：
+
+- 16 个 workstream：1 Fushun Class 2++ collar（103155027、103157715）；2 Fushun flat form pad housing（103155087）；3 LKS / Fushun stabilizers（103178908）；4 718 tubing press housing（on hold）；5 Seed 和 Turnxon pads；6 Seed GS valve & seat；7 Seed piston & cylinder；8 Secondary process（Wuhan Minggao boriding）；9 Design changes（9.1 flanged bushings、9.2 pad bolts forging removal 103162219、9.3 4140 hinge pins、9.4 compensator housing ToughMet 102722850 改 103402870）；10 Elastomers（FKM：Hi-Tec、MDS）；11 Sourcing actions（103254352、103166259、103298529、103260876、Mitsubishi centralizers、102688956、103173533）；12 Tailspend；13 Additional actions；14 DFM proposal；15 HTHP connector qualification；16 Alternates and motors（Wittenstein diversification）。15、16 属于 Electronics。
+- 子组：多数 workstream 下面有一组 "Procurement Short Term WINs"。
+- 133 条 action，其中 128 条有 Readiness Rating。没有 rating 的 5 条是 13.01 和 16.1 到 16.4。
+
+## Readiness Rating
+
+| Rating | 含义 | 文件里建议的动作 | 现在的条数 |
+|---|---|---|---|
+| R0 | No current opportunity | Deprioritize | 8 |
+| R1 | Development | Longer-term supplier / material / process development | 36 |
+| R2 | Technical qualification | Complete testing / validation | 33 |
+| R3 | Decision ready | Push Technology / AVL decision | 26 |
+| R4 | Release ready | Fast-track commercial / PO / release action | 25 |
+| R5 | Ready / implemented | Execute / capture savings | 0 |
+
+月底快照（Readiness Rating Summary 表里手填的）：Oct 是 5 / 38 / 31 / 31 / 23 / 0，Nov 是 8 / 36 / 33 / 26 / 25 / 0，合计都是 128。
+
+Status 和 Readiness 是两回事：Status 说这条任务做没做完，Readiness 说这个机会离拿到 saving 还有多远。例：11.01（Pooward 的 FA PO 已发）Status = Complete，Readiness = R4。128 条有 rating 的 action 里，73 条 Status 是空的。
+
+按 workstream 的 rating 分布（R0 / R1 / R2 / R3 / R4）：1：1/10/5/1/2；2：2/4/2/0/0；3：0/5/2/2/3；4：0/0/5/0/1；5：0/1/2/2/0；6：0/0/7/1/0；7：0/1/0/1/3；8：0/5/1/0/0；9：0/1/3/13/3；10：0/0/2/2/0；11：0/0/0/0/7；12：1/1/0/4/0；14：4/0/4/0/6；15：0/8/0/0/0。
+
+## Savings Summary（19 Oct 2026 版）
+
+口径：每台工具。Total BOM Spending = $357,081.03。每个项目一行：落地季度、每台节省金额、该项目的节省百分比、类别。
+
+| 项目 | 季度 | 每台节省 | 节省 % | 类别 |
+|---|---|---|---|---|
+| Instrument Collar | Q4 2028 | 8,537.40 | 20% | Machining |
+| Stabilizers | Q4 2028 | 2,527.52 | 41% | Machining |
+| Pad Hsing | Q1 2027 | 3,918.72 | 38% | Machining |
+| PDC Pad | Q4 2026 | 3,918.72 | 38% | Machining |
+| Steering Head Collar | Q1 2027 | （空） | （空） | Machining |
+| Rect hanger | Q1 2027 | 923.61 | 57% | Machining |
+| Geostationary Valve & Seat | Q3 2027 | 4,436.52 | 61% | Machining |
+| Pistons & Cylinders | Q4 2026 | 1,182.57 | 29% | Machining |
+| Seals | Q1 2027 | 1,000 | 7% | Machining |
+| HTHP Connectors | Q1 2028 | 500 | 25% | Electronics |
+| SPC Inhouse Design | Q2 2027 | 3,000 | 15% | Electronics |
+| Gamma Sensor | Q1 2028 | 4,000 | 17% | Electronics |
+| Servo Motors | Q4 2027 | 15,000 | 30% | Electronics |
+
+合计 $48,945.06，占 BOM 的 13.71%。按年：2026 Q4 $5,101.29（1.43%），2027 $28,278.85（7.92%），2028 $15,564.92（4.36%）。Pad Hsing 和 PDC Pad 两行数字完全一样，可能是占位。SPC Inhouse Design 和 Gamma Sensor 在 Action Plan 里没有对应的 workstream。
+
+## PN List
+
+表头：PN、Description、Project ID、Project ID Actions、Focus、Status、Planned LTF (YYYY-MM)、Latest LTF (YYYY-MM)、Comments、Additional Comments、Current Supplier、New Supplier、Target Savings %。
+
+- 只有 6 行挂了 Project ID：103155027（1.21、1.22）、103157715（1.23、1.24）、103097667（7.01）、102982323（7.01）。后两行填了 Hyperion 换 Seed，Target Savings 30%。
+- 下面列了 10 个 piston / cylinder 的 PN，还没挂 action。
+- Planned LTF 和 Latest LTF 两列现在的公式取的都是 Action Plan 的 Due。LTF 的全称没有确认。
+
+## 和 PBI 模型的对应
+
+- PBI 的 Actions 表里 33 行 open action，是这份 plan 第 1 到 11 节标题行的早期拷贝（按 PN 和 vendor 拆过行），没有 status、owner、due、rating、update。第 12 到 16 节不在 PBI 里。
+- PBI 的 Actions 表另外 233 行（CAPEX 2027、CAPEX 2027 - FA PO，Status = Done）来自 CAPEX 2027 的 RFQ，不在这份 plan 里。
+- Plan 的文字里一共出现 34 个 PN，26 个在 PBI 模型（Part_Price）里。不在模型里的 8 个：101336733、102690208、102969020、103378064、103378068、103402870、103419713、103422608（多数是设计变更后的新 PN）。
+- 这份 plan 管的工具（6.75 iCruise CX-G）在 PBI 里对应 BOM 103176063（Product Type = 6.75 CX-G，Display Name 里叫 J Cruise）。PBI 里它的 PPX 每台是 $365,295.33，plan 里的 Total BOM Spending 是 $357,081.03，两个数的基准日和口径不同。
+
+## 做进 PBI 之前要知道的数据问题
+
+1. Status 大量为空（164 行里只有 55 行有）。
+2. Due 不能直接当日期用：真日期只有 32 个，22 个集中在 Nov 2026，落在 2027 的只有 5 个（3.11、3.12、5.02、5.04、7.11），2028 一个都没有。
+3. 月份时间轴几乎是空的（19 格）。唯一带 2027 / 2028 时间的地方是 Savings Summary 的季度。
+4. 没有 PN 列。PN 在 Activity 文字里，PN List 的映射只做了 6 行。
+5. ID 是小数：6.07 和 15.4 各重复一次；第 7、8 行没有 ID；用公式递增所以有 1.1300000000000001 这种浮点值，读进 PBI 要四舍五入到 2 位并转成文本。
+6. Owner 是自由文本，一格多人，Krutibas 有两种拼法（Krutibas、Kruitbas）。
+7. Latest Update 是一格里叠很多条带日期的文字，最新的在最上面。
