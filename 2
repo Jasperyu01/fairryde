@@ -1,207 +1,161 @@
-// Excel_ZMMRP Monthend GR (SQL Sourced)  (GR Analysis page)
-// For every receipt: what ZMMRP said about that PO line in the last export saved BEFORE the posting date.
-// Excel_ZMMRP S4 and SQL_Plan PR read only the newest export; this query reads every export in the same folder,
-// because a PO line disappears from ZMMRP once it is fully received.
-// One row per receipt key = SQL_Receipts Profit Centre[PO_Mtrl_Date] (PO + material + posting date).
-// Relationship: SQL_Receipts Profit Centre[PO_Mtrl_Date] (many) -> this table[PO_Mtrl_Date] (one).
-// Speed: the receipt keys come straight from PPV_Details (the big receipts query is not read here),
-// every export is opened once and read row by row, and each receipt only looks at the rows of its own PO line.
-let
-    // ===== Settings =====
-    FolderPath = "C:\Users\H329097\OneDrive - Halliburton\Desktop\ZMMRP",   // the same folder as Excel_ZMMRP S4
-    MaxSnapshotAgeDays = 35,         // an export older than this (counted back from the posting date) is not used
-    DelDateColumn = "PO Sch Del Dt", // shown as "PO Sch Del Date" and used by #Delivery; "MAD wo GR" = MRP date instead
-    AddSLocFromSql = true,           // ZMMRP has no storage location column, so it is taken from PRCH_ORDR_ITM
-    DetailsStartPeriod = 202610,     // same value as in SQL_Receipts Profit Centre: PPV_Details is used from this finance period
-    OldestGRDate = null,             // optional, e.g. #date(2027, 1, 1): earlier receipts get no ZMMRP data and older exports are not opened
+**有问题，而且其中几项足以改变供应商选择和采购预算。** 我认真复核了全部 7 张工作表、98 个供应商与料号组合、470 档报价和 166 档交期。
 
-    // ===== 1. Helpers =====
-    // Any cell to trimmed text; non-breaking spaces count as normal spaces
-    Clean = (v as any) as text =>
-        if v = null then "" else Text.Trim(Text.Replace(Text.From(v), Character.FromNumber(160), " ")),
-    ToText = (v as any) as nullable text => let t = Clean(v) in if t = "" then null else t,
-    // Order / Item / SLn: text without leading zeros
-    ToId = (v as any) as nullable text =>
-        let
-            c = Clean(v),
-            t = Text.TrimStart(c, "0")
-        in
-            if c = "" then null else if t = "" then "0" else t,
-    // Exception key as two characters, the same as Excel_ZMMRP S4: 7 -> "07"
-    ToKey = (v as any) as nullable text => let t = Clean(v) in if t = "" then null else Text.PadStart(t, 2, "0"),
-    // Dates: independent of the PC's regional settings
-    ToDate = (v as any) as nullable date =>
-        if v = null then null
-        else if v is date then v
-        else if v is datetime then Date.From(v)
-        else if v is number then Date.From(v)
-        else
-            let
-                t = Clean(v),
-                sep = if Text.Contains(t, "/") then "/" else if Text.Contains(t, ".") then "." else "-",
-                p = Text.Split(t, sep)
-            in
-                if List.Count(p) <> 3 then null
-                else try (
-                    if Text.Length(p{0}) = 4 then #date(Number.FromText(p{0}), Number.FromText(p{1}), Number.FromText(p{2}))
-                    else if sep = "." then #date(Number.FromText(p{2}), Number.FromText(p{1}), Number.FromText(p{0}))
-                    else #date(Number.FromText(p{2}), Number.FromText(p{0}), Number.FromText(p{1}))
-                ) otherwise null,
-    // Export day from the file name: EXPORT_20261117030713.xlsx, ZMMRP_2026-11-23.xlsx ...; otherwise Date modified
-    NameDate = (n as text) as nullable date =>
-        let
-            s = Text.Remove(n, {"-", "."}),
-            Windows = List.Transform(List.Numbers(0, List.Max({Text.Length(s) - 7, 0})), each Text.Middle(s, _, 8)),
-            Dates = List.Transform(Windows, (w) =>
-                if Text.StartsWith(w, "20") and Text.Length(Text.Select(w, {"0".."9"})) = 8
-                then try #date(Number.FromText(Text.Start(w, 4)), Number.FromText(Text.Middle(w, 4, 2)), Number.FromText(Text.End(w, 2))) otherwise null
-                else null),
-            Valid = List.RemoveNulls(Dates)
-        in
-            if List.IsEmpty(Valid) then null else List.First(Valid),
+先说结论：**按照你们目前设定的规则，98 条综合评分和排名都能正确复算出来。但模型的决策逻辑存在缺陷，暂时不建议直接用于最终定标（Award）。**
 
-    // ===== 2. Read one export, keep the PO lines (Purc / ShNt) =====
-    // The export puts the header on row 5 and cuts some header names to 10 characters (PO Sch Del Dt -> PO Sch Del),
-    // so columns are found by the start of their name.
-    ReadExport = (content as binary, fileName as text) as table =>
-        let
-            Book = Excel.Workbook(content, null, true),
-            Sheets = Table.SelectRows(Book, each [Kind] = "Sheet"),
-            Raw = if Table.IsEmpty(Sheets) then error ("ZMMRP GR: no sheet in " & fileName) else Sheets{0}[Data],
-            // Only the first 50 rows are held in memory (to find the header); the data rows are read as a stream
-            TopRows = List.Buffer(Table.ToRows(Table.FirstN(Raw, 50))),
-            HeaderIndex = List.PositionOf(
-                List.Transform(TopRows, (r) =>
-                    let c = List.Transform(r, Clean) in List.Contains(c, "Order") and List.Contains(c, "MRP El")),
-                true),
-            Header = if HeaderIndex < 0
-                then error ("ZMMRP GR: header row with Order and MRP El not found in " & fileName)
-                else List.Transform(TopRows{HeaderIndex}, Clean),
-            Col = (name as text) as number =>
-                let
-                    exact = List.PositionOf(Header, name),
-                    starts = List.PositionOf(List.Transform(Header, each Text.StartsWith(_, name)), true),
-                    i = if exact >= 0 then exact else starts
-                in
-                    if i < 0 then error ("ZMMRP GR: column " & name & " not found in " & fileName) else i,
-            iOrder = Col("Order"),
-            iItem = Col("Item"),
-            iSLn = Col("SLn"),
-            iEl = Col("MRP El"),
-            iMad = Col("MAD wo GR"),
-            iPoDt = Col("PO Sch Del"),
-            iRsch = Col("Rsch dt wo"),
-            iExc = Col("Excep Mssg"),
-            iTxt = Col("MRP Excep"),
-            Rows = List.Transform(Table.ToRows(Table.Skip(Raw, HeaderIndex + 1)), (r) => {
-                ToId(r{iOrder}), ToId(r{iItem}), ToId(r{iSLn}), ToText(r{iEl}),
-                ToDate(r{iMad}), ToDate(r{iPoDt}), ToDate(r{iRsch}), ToKey(r{iExc}), ToText(r{iTxt})}),
-            AsTable = Table.FromRows(Rows, type table [
-                PO = nullable text, Item = nullable text, SLn = nullable text, #"MRP El" = nullable text,
-                #"MAD wo GR" = nullable date, #"PO Sch Del Dt" = nullable date, #"Rsch dt wo GR" = nullable date,
-                #"Excep Mssg Key" = nullable text, #"MRP Excep Txt" = nullable text])
-        in
-            Table.SelectRows(AsTable, each
-                [PO] <> null and [Item] <> null and [SLn] <> null and [#"MRP El"] <> null
-                and List.Contains({"purc", "shnt"}, Text.Lower([#"MRP El"]))),
+## 一、最严重的问题：模型宣传的质量改善可能完全反转
 
-    // ===== 3. Receipt keys: the GR lines of PPV_Details, keyed exactly like part 3 of SQL_Receipts Profit Centre =====
-    // The exports start in November 2026, while receipts before October 2026 come from SQL and Excel,
-    // so only PPV_Details receipts can ever find an export.
-    Blank = (v as any) as text => if v = null then "" else Text.From(v, "en-US"),
-    GRLines = Table.SelectRows(PPV_Details, each
-        [Line Type] = "GR / Return" and [GR Date] <> null
-        and [Year] <> null and [Month] <> null and [Year] * 100 + [Month] >= DetailsStartPeriod
-        and (OldestGRDate = null or [GR Date] >= OldestGRDate)),
-    GRSlim = Table.SelectColumns(GRLines, {"GR Date", "PO", "PO Item", "Material"}),
-    GRItemKey = Table.AddColumn(GRSlim, "PO_Item", each Blank([PO]) & "_" & Blank([PO Item]), type text),
-    GRMtrlKey = Table.AddColumn(GRItemKey, "PO_Mtrl", each Blank([PO]) & "_" & Blank([Material]), type text),
-    GRDateKey = Table.AddColumn(GRMtrlKey, "PO_Mtrl_Date", each
-        Text.Upper([PO_Mtrl] & "_" & Date.ToText(Date.From([GR Date]), "yyyy-MM-dd", "en-US")), type text),
-    GRRenamed = Table.RenameColumns(GRDateKey, {{"GR Date", "POSTING_DATE"}, {"PO", "PURCHASE_ORDER"}, {"Material", "MATERIAL"}}),
-    ReceiptKeys = Table.Buffer(Table.Distinct(
-        Table.SelectColumns(GRRenamed, {"PO_Mtrl_Date", "PO_Mtrl", "PO_Item", "POSTING_DATE", "PURCHASE_ORDER", "MATERIAL"}),
-        {"PO_Mtrl_Date", "PO_Item"})),
-    ReceiptItems = Table.RenameColumns(Table.Distinct(Table.SelectColumns(ReceiptKeys, {"PO_Item"})), {{"PO_Item", "_Item"}}),
-    FirstGR = List.Min(ReceiptKeys[POSTING_DATE]),
-    LastGR = List.Max(ReceiptKeys[POSTING_DATE]),
+在 `Scale Price` 中，Rex 的最高报价区间明确写的是 **11–20 pcs**，但模型直接将其应用于：
 
-    // ===== 4. Exports: one per day (if a day has several, the one saved last); only the days a receipt can use are opened =====
-    Files = Folder.Files(FolderPath),
-    XlsxFiles = Table.SelectRows(Files, each Text.Lower([Extension]) = ".xlsx" and not Text.StartsWith([Name], "~$")),
-    Dated = Table.AddColumn(XlsxFiles, "Snapshot Date", each
-        let d = NameDate([Name]) in if d = null then Date.From([Date modified]) else d, type date),
-    PerDay = Table.Group(Dated, {"Snapshot Date"}, {{"File", each Table.First(Table.Sort(_, {{"Date modified", Order.Descending}})), type record}}),
-    FileList = Table.ExpandRecordColumn(PerDay, "File", {"Name", "Content"}, {"Snapshot File", "Content"}),
-    NeededFiles = if FirstGR = null then Table.FirstN(FileList, 0)
-        else Table.SelectRows(FileList, each
-            [Snapshot Date] < LastGR and [Snapshot Date] >= Date.AddDays(FirstGR, -MaxSnapshotAgeDays)),
-    WithRows = Table.AddColumn(NeededFiles, "Rows", each ReadExport([Content], [Snapshot File])),
-    Snapshots = Table.ExpandTableColumn(Table.RemoveColumns(WithRows, {"Content"}), "Rows",
-        {"PO", "Item", "SLn", "MRP El", "MAD wo GR", "PO Sch Del Dt", "Rsch dt wo GR", "Excep Mssg Key", "MRP Excep Txt"}),
-    SnapKeyed = Table.AddColumn(Snapshots, "PO_Item", each [PO] & "_" & [Item], type text),
+| PN | 实际需求 | 使用的报价档 |
+|---|---:|---|
+| 103178908 | 252 | 11–20 |
+| 103346539 | 192 | 11–20 |
+| 103374251 | 24 | 11–20 |
+| 103240854 | 24 | 11–20 |
 
-    // ===== 5. For each receipt: the last export before the posting date that has this PO line =====
-    // The export rows are grouped per PO line once, so each receipt only looks at the rows of its own PO line
-    History = Table.RemoveColumns(
-        Table.Join(SnapKeyed, "PO_Item", ReceiptItems, "_Item", JoinKind.Inner), {"_Item"}),
-    HistoryByItem = Table.Group(History, {"PO_Item"}, {{"Snap", each Table.Buffer(_), type table}}),
-    Joined = Table.ExpandTableColumn(
-        Table.NestedJoin(ReceiptKeys, {"PO_Item"}, HistoryByItem, {"PO_Item"}, "ByItem", JoinKind.Inner),
-        "ByItem", {"Snap"}),
-    NoDate = #date(9999, 12, 31),
-    // Within that export: the schedule line due first, ShNt before Purc, then the lowest SLn
-    PickRow = (grDate as date, snaps as table) as nullable record =>
-        let
-            Before = Table.SelectRows(snaps, each [Snapshot Date] < grDate and Duration.Days(grDate - [Snapshot Date]) <= MaxSnapshotAgeDays),
-            LastDay = List.Max(Before[Snapshot Date]),
-            Candidates = Table.SelectRows(Before, each [Snapshot Date] = LastDay),
-            Ordered = Table.Sort(Candidates, {
-                {each if [MAD wo GR] = null then NoDate else [MAD wo GR], Order.Ascending},
-                {each if Text.Lower([MRP El]) = "shnt" then 0 else 1, Order.Ascending},
-                {each try Number.FromText([SLn]) otherwise 9999, Order.Ascending}})
-        in
-            if Table.IsEmpty(Before) then null else Table.First(Ordered),
-    WithPick = Table.AddColumn(Joined, "Pick", each PickRow(Date.From([POSTING_DATE]), [Snap])),
-    Found = Table.SelectRows(Table.RemoveColumns(WithPick, {"Snap"}), each [Pick] <> null),
-    Picked = Table.ExpandRecordColumn(Found, "Pick",
-        {"Snapshot Date", "Snapshot File", "SLn", "MRP El", "MAD wo GR", "PO Sch Del Dt", "Rsch dt wo GR", "Excep Mssg Key", "MRP Excep Txt"}),
-    // Two PO items with the same material received on the same day share one key: keep the one due first
-    PerKey = Table.Group(Picked, {"PO_Mtrl_Date"}, {{"Row", each Table.First(Table.Sort(_, {
-        {each if [MAD wo GR] = null then NoDate else [MAD wo GR], Order.Ascending}, {"PO_Item", Order.Ascending}})), type record}}),
-    Expanded = Table.ExpandRecordColumn(PerKey, "Row",
-        {"PO_Mtrl", "PO_Item", "POSTING_DATE", "PURCHASE_ORDER", "MATERIAL", "Snapshot Date", "Snapshot File", "SLn", "MRP El",
-         "MAD wo GR", "PO Sch Del Dt", "Rsch dt wo GR", "Excep Mssg Key", "MRP Excep Txt"}),
-    Renamed = Table.RenameColumns(Expanded, {
-        {"POSTING_DATE", "GR Date"}, {"PURCHASE_ORDER", "PO"}, {"MATERIAL", "Mtrl No"}, {"SLn", "Schd"},
-        {"MRP Excep Txt", "MRP Excep Mssg"}, {"Snapshot Date", "ZMMRP Snapshot"}, {"Snapshot File", "ZMMRP File"}}),
-    WithDelDate = Table.AddColumn(Renamed, "Del Date", each Record.Field(_, DelDateColumn), type nullable date),
-    WithExcKey = Table.AddColumn(WithDelDate, "MRP Excep Key", each
-        if [Excep Mssg Key] = null then null else try Number.FromText([Excep Mssg Key]) otherwise null, Int64.Type),
+其中前三个料号的 Rex 报价占整个最低价基准采购金额的 **78.20%**。
 
-    // ===== 6. Storage location for the SLoc slicer =====
-    SLocTable = if AddSLocFromSql then
-            let
-                Src = Sql.Database("SCGREPORTING", "DUN02_HESDATAMART01", [Query = "SELECT PO_NBR, PO_ITM_NBR, STRG_LOCN_CD#(lf)FROM [DUN02_HESDATAMART01].[dbo].[PRCH_ORDR_ITM] WITH (NOLOCK)#(lf)WHERE PLNT_CD = '2750' AND PO_NBR LIKE '454%'"]),
-                Keyed = Table.AddColumn(Src, "PO_Item", each
-                    Text.TrimStart(Text.Trim(Text.From([PO_NBR])), "0") & "_" & Text.TrimStart(Text.Trim(Text.From([PO_ITM_NBR])), "0"), type text)
-            in
-                Table.Distinct(Table.SelectColumns(Keyed, {"PO_Item", "STRG_LOCN_CD"}), {"PO_Item"})
-        else #table(type table [PO_Item = text, STRG_LOCN_CD = text], {}),
-    WithSLoc = Table.ExpandTableColumn(
-        Table.NestedJoin(WithExcKey, {"PO_Item"}, SLocTable, {"PO_Item"}, "SL", JoinKind.LeftOuter),
-        "SL", {"STRG_LOCN_CD"}, {"SLoc"}),
+我做了一个敏感性分析：仅暂时排除这四条超出明确报价范围的候选，其他条件保持不变，重新计算。
 
-    // ===== 7. Columns and types =====
-    Selected = Table.SelectColumns(WithSLoc, {
-        "PO_Mtrl_Date", "GR Date", "PO_Mtrl", "PO_Item", "PO", "Schd", "MRP El", "Mtrl No",
-        "Del Date", "MAD wo GR", "PO Sch Del Dt", "Rsch dt wo GR", "MRP Excep Key", "MRP Excep Mssg", "SLoc",
-        "ZMMRP Snapshot", "ZMMRP File"}),
-    Result = Table.TransformColumnTypes(Selected, {
-        {"PO_Mtrl_Date", type text}, {"GR Date", type date}, {"PO_Mtrl", type text}, {"PO_Item", type text}, {"PO", type text},
-        {"Schd", type text}, {"MRP El", type text}, {"Mtrl No", type text},
-        {"Del Date", type date}, {"MAD wo GR", type date}, {"PO Sch Del Dt", type date}, {"Rsch dt wo GR", type date},
-        {"MRP Excep Key", Int64.Type}, {"MRP Excep Mssg", type text}, {"SLoc", type text},
-        {"ZMMRP Snapshot", type date}, {"ZMMRP File", type text}})
-in
-    Result
+| 指标 | 原模型 | 排除超范围报价后 |
+|---|---:|---:|
+| 最低价采购金额 | $2,487,919 | $2,796,755 |
+| AHP 推荐金额 | $2,899,622 | $2,899,622 |
+| AHP 价格溢价 | 16.55% | **3.68%** |
+| 最低价方案 PPM | 40,424 | 9,202 |
+| AHP 方案 PPM | 9,698 | 9,698 |
+| 相对缺陷率变化 | 降低 76.01% | **升高 5.39%** |
+
+**这意味着你们 Methodology 里面最重要的商业结论——多付 16.5% 换取 76% 的质量改善——并不稳健。**
+
+这不是说 Rex 一定不能提供大批量报价，而是必须先确认价格和交期是否适用于实际采购数量。上述 PPM 也只是历史指标的加权估算。
+
+## 二、MOQ 处理存在实质性错误
+
+目前模型在需求低于 MOQ 时，使用最低档单价，却仍然按照需求数量计算采购金额。
+
+| PN | AHP 推荐 | 需求 | MOQ | 模型金额 | 满足 MOQ 的金额 |
+|---|---|---:|---:|---:|---:|
+| 103179161 | SBVN | 1 | 2 | $6,949 | $13,898 |
+| 103249432 | SBVN | 2 | 3 | $56,340 | $84,510 |
+| 103402668 | SBVN | 1 | 3 | $71,928 | $215,784 |
+
+如果维持原推荐供应商并强制满足 MOQ：
+
+- AHP 方案需要额外现金支出 **$178,975**。
+- 当前 MANUAL 方案需要额外现金支出 **$143,856**。
+
+尤其是 **103402668**，三家报价供应商的 MOQ 分别为 4、3、2 件，没有一家可以直接满足只买 1 件的要求。
+
+如果不允许超购，重新评分后，103179161 会改选 Knust，103249432 会改选 Ultra，103402668 则没有可行候选。这里尚未叠加审批限制。
+
+## 三、供应商是否 Approved，没有真正参与决策
+
+这是我认为采购业务上最大的风险之一。
+
+`Allocation!AG8:AG105` 中：
+
+- 20 条明确为 Approved。
+- 78 条实际存储为 Excel 的 `#N/A` 错误值。
+- 13 个有需求的料号中，只有 **3 个 AHP 第一名明确标记为 Approved**。
+
+当前手工方案中，还有以下四个料号没有任何明确 Approved 的候选：
+
+| PN | 当前分配供应商 | 金额 | 备注 |
+|---|---|---:|---|
+| 103346536 | Zhongnan | $75,147.47 | Consider FA |
+| 103374251 | Knust | $133,224.00 | No demand |
+| 103380961 | Zhongnan | $5,499.72 | No demand |
+| 103402668 | SBVN | $71,928.00 | 无明确批准 |
+| **合计** | | **$285,799.19** | |
+
+`#N/A` 不代表一定未获批准，但说明模型没有提供明确的批准依据。
+
+此外还有技术可比性问题：
+
+- Rex 的两个料号使用 PR140，而不是 SBO P550。
+- SBES 和 Ultra 的两个料号报价为 Rev A，RFQ 要求 Rev B。
+- Knust 大尺寸件存在图纸偏差、豁免申请及每个 PN $2,400 的 FAI 费用，未计入单价。
+
+这些条件应当在评分之前处理，而不是仅仅放在 Remarks 里面。
+
+## 四、AHP 方法本身存在一个根本性问题
+
+你们先人工设定了权重：
+
+| 评价指标 | 权重 |
+|---|---:|
+| Price | 60% |
+| Quality | 20% |
+| OTD | 10% |
+| Lead Time | 10% |
+
+然后在 `Methodology!C33:H36` 中，用权重比例反推判断矩阵：
+
+\[
+a_{ij}=\frac{w_i}{w_j}
+\]
+
+这样构造的矩阵，只要权重为正，理论上就必然满足：
+
+\[
+\lambda_{\max}=4,\quad CI=0,\quad CR=0
+\]
+
+**所以你们现在的 CR = 0，并不能证明权重合理。**
+
+即使将价格权重设置为 90%，用同样的方法仍然可以得到完美的一致性。
+
+严格来说，目前的模型更接近 **Weighted Scoring Model（加权评分模型）**，而不是通过独立两两比较推导权重的完整 AHP。
+
+如果要真正使用 AHP，建议由 Procurement、Quality、Engineering、Supply Chain 独立完成四个指标之间的六组两两比较，再计算权重和一致性。
+
+## 五、Excel 公式和控制逻辑还有这些问题
+
+| 问题 | 位置 | 影响 |
+|---|---|---|
+| 分单后交期没有重新计算 | Allocation!P41 | Knust 分到12件，应为122.5天，却仍显示136.5天 |
+| 出现小数件 | Allocation!I列 | 75.6、100.8、57.6件等，共6行，无法直接下单 |
+| 淘汰供应商仍参与归一化 | Detail!M、P、U列 | 不合格报价仍可能影响其他供应商排名 |
+| 缺失数据可能反而提高分数 | Detail!L、Q、R列 | 数据不完整的供应商可能获得不合理优势 |
+| 同分或同价可能重复计算金额 | Detail!T、U列 | Methodology 可能重复累计全部需求 |
+| 零需求仍计入已分配统计 | Methodology!C52:C54 | 实际有需求13个料号，却显示14个 |
+| 权重及门槛缺少充分输入限制 | Methodology | 错误输入可能继续产生评分结果 |
+
+其中，当前最低 OTD 为50%、最高 PPM 为100,000，**全部98条候选都通过了门槛**。现有 Gate 实际上没有起到淘汰作用。
+
+## 六、当前实际分配方案与 AHP 推荐差距很大
+
+| 指标 | 最低价方案 | AHP 推荐 | 当前手工分配 |
+|---|---:|---:|---:|
+| Spend | $2,487,919 | $2,899,622 | $3,270,089 |
+| PPM | 40,424 | 9,698 | 18,726 |
+| OTD | 57.11% | 75.27% | 79.99% |
+| Lead Time | 418天 | 127天 | 160天 |
+| PPV | $853,305 | $475,580 | $105,113 |
+
+当前手工方案比 AHP 推荐方案多支出 **$370,467.70（12.78%）**。
+
+其中两个料号贡献了76.26%的差额：
+
+| PN | 手工方案额外支出 |
+|---|---:|
+| 103346539 | $214,180.22 |
+| 103240854 | $68,328.00 |
+
+这不一定代表浪费，因为还需要考虑审批、产能和供应风险分散。但这些额外成本应该有明确的业务理由，并且在管理层汇报时单独解释。
+
+另外，首页 Knust 排名第一，是因为它的**分配采购金额最高**，不是因为它的综合能力排名第一。
+
+## 七、我建议下一版模型采用四层决策结构
+
+| 层级 | 决策内容 |
+|---|---|
+| **第一层：Qualification** | Approved、材料、图纸版本、FA、技术偏差、质量门槛 |
+| **第二层：Commercial** | MOQ、订单倍数、真实数量档、运费、关税、FAI、到岸成本 |
+| **第三层：AHP Scoring** | 在合格且可比的候选中进行综合评分及敏感性分析 |
+| **第四层：Allocation** | 产能、整数件、交付日期、多供应商策略、最终采购成本 |
+
+**我的总体评价是：你们这个模型的基础框架不错，尤其是数据分层、阶梯报价和情景对比的设计。但现在最需要解决的不是调整60%的价格权重，而是确保参与比较的供应商真正合格、报价真正可比、采购方案真正可执行。**
+
+在这些问题解决之前，可以用于供应商初筛和谈判分析，但不宜直接作为最终 Award 的审批依据。
