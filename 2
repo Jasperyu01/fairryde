@@ -41,8 +41,11 @@ let
         else if v is text then (if Text.Trim(v) = "" then null else Date.FromText(Text.Trim(v), "en-US"))
         else Date.From(v),
 
-    // ===== Part 1: SQL. Same query and same steps as before; only rows posted before ExcelStart are kept =====
-    Source = Sql.Database("scgreporting", "CAR01_CPS_RPTS", [Query="SELECT *#(lf)FROM [CAR01_CPS_RPTS].[dbo].[GLPCA_RECEIPTS_PROFIT_CENTER] WITH (NOLOCK)#(lf)WHERE COMPANY_CODE = '8093'#(lf)  AND PLANT = '2750'#(lf)  AND POSTING_YEAR >= 2024#(lf)  AND PROFIT_CENTER IN (#(lf)        8081111599,#(lf)        8081111699,#(lf)        8081111830,#(lf)        8081111860,#(lf)        8081111880#(lf)  )"]),
+    // ===== Part 1: SQL. Only rows posted before ExcelStart are kept =====
+    // The SQL itself already keeps only accounts 145000/145300, lines with a PO and posting dates before 1 Jul 2026,
+    // so far fewer rows come back. The Power Query filters below do the same and stay as a safety net.
+    // If ExcelStart is ever changed, change the date in the SQL as well.
+    Source = Sql.Database("scgreporting", "CAR01_CPS_RPTS", [Query="SELECT *#(lf)FROM [CAR01_CPS_RPTS].[dbo].[GLPCA_RECEIPTS_PROFIT_CENTER] WITH (NOLOCK)#(lf)WHERE COMPANY_CODE = '8093'#(lf)  AND PLANT = '2750'#(lf)  AND POSTING_YEAR >= 2024#(lf)  AND PROFIT_CENTER IN (#(lf)        8081111599,#(lf)        8081111699,#(lf)        8081111830,#(lf)        8081111860,#(lf)        8081111880#(lf)  )#(lf)  AND POSTING_DATE < '20260701'#(lf)  AND (RTRIM(ACCOUNT_NUM) LIKE '%145000' OR RTRIM(ACCOUNT_NUM) LIKE '%145300')#(lf)  AND PURCHASE_ORDER <> ''"]),
     #"Trimmed Text" = Table.TransformColumns(Source,{{"ACCT_DOC_NBR", each Text.TrimStart(_,"0"), type text}, {"ACCOUNT_NUM", each Text.TrimStart(_,"0"), type text}, {"MATERIAL", each Text.TrimStart(_,"0"), type text}, {"VENDOR_ACCT_NBR", each Text.TrimStart(_,"0"), type text}}),
     #"Changed Type" = Table.TransformColumnTypes(#"Trimmed Text",{{"ACCT_ENTRY_DATE", type date}, {"ACCT_ENTRY_DATE_TIME", type date}, {"POSTING_DATE", type date}, {"VALUE_DATE", type date}, {"UPDTTM", type date}}),
     #"Duplicated Column" = Table.DuplicateColumn(#"Changed Type", "PURCHASE_ORDER", "PURCHASE_ORDER - Copy"),
