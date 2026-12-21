@@ -1,161 +1,138 @@
-**有问题，而且其中几项足以改变供应商选择和采购预算。** 我认真复核了全部 7 张工作表、98 个供应商与料号组合、470 档报价和 166 档交期。
+// SQL_Receipts Profit Centre
+// One receipts table built from three sources. The split is by posting date, so no receipt can be counted twice:
+//   1. SQL    GLPCA_RECEIPTS_PROFIT_CENTER            posting date before 1 Jul 2026
+//   2. Excel  Receipts_Jul_to_Sep26.XLSX (KE5Z)       posting date 1 Jul 2026 to 30 Sep 2026
+//   3. PPV_Details query (finance PPV Details)        finance periods from Oct 2026 onward
+let
+    // ===== Settings: change the file path on the next line =====
+    ExcelPath = "C:\Users\H329097\OneDrive - Halliburton\Desktop\GR History\Receipts_Jul to Sep'26.XLSX",
+    ExcelStart = #date(2026, 7, 1),        // first posting date taken from the Excel
+    DetailsStart = #date(2026, 10, 1),     // first posting date NOT taken from the Excel any more
+    DetailsStartPeriod = 202610,           // PPV_Details is used from this finance period (Year * 100 + Month)
+    ProfitCenters = {"8081111599", "8081111699", "8081111830", "8081111860", "8081111880"},
+    SrcSql = "SQL",
+    SrcExcel = "Excel",
+    SrcDetails = "PPV Details",
 
-先说结论：**按照你们目前设定的规则，98 条综合评分和排名都能正确复算出来。但模型的决策逻辑存在缺陷，暂时不建议直接用于最终定标（Award）。**
+    // Text helpers: ToText trims and turns "" into null; ToKey also removes leading zeros
+    ToText = (v as any) as nullable text =>
+        let
+            t = if v = null then null else Text.Trim(Text.From(v, "en-US"))
+        in
+            if t = null or t = "" then null else t,
+    ToKey = (v as any) as nullable text =>
+        let
+            t = ToText(v),
+            z = if t = null then null else Text.TrimStart(t, "0")
+        in
+            if z = null or z = "" then null else z,
+    Blank = (v as any) as text => if v = null then "" else Text.From(v, "en-US"),
+    // Number and date helpers: the SAP export stores empty cells as "", which a plain type change cannot convert
+    ToNumber = (v as any) as nullable number =>
+        if v = null then null
+        else if v is number then v
+        else
+            let
+                t = Text.Trim(Text.From(v, "en-US"))
+            in
+                if t = "" then null else Number.FromText(t, "en-US"),
+    ToDate = (v as any) as nullable date =>
+        if v = null then null
+        else if v is text then (if Text.Trim(v) = "" then null else Date.FromText(Text.Trim(v), "en-US"))
+        else Date.From(v),
 
-## 一、最严重的问题：模型宣传的质量改善可能完全反转
+    // ===== Part 1: SQL. Same query and same steps as before; only rows posted before ExcelStart are kept =====
+    Source = Sql.Database("scgreporting", "CAR01_CPS_RPTS", [Query="SELECT *#(lf)FROM [CAR01_CPS_RPTS].[dbo].[GLPCA_RECEIPTS_PROFIT_CENTER] WITH (NOLOCK)#(lf)WHERE COMPANY_CODE = '8093'#(lf)  AND PLANT = '2750'#(lf)  AND POSTING_YEAR >= 2024#(lf)  AND PROFIT_CENTER IN (#(lf)        8081111599,#(lf)        8081111699,#(lf)        8081111830,#(lf)        8081111860,#(lf)        8081111880#(lf)  )"]),
+    #"Trimmed Text" = Table.TransformColumns(Source,{{"ACCT_DOC_NBR", each Text.TrimStart(_,"0"), type text}, {"ACCOUNT_NUM", each Text.TrimStart(_,"0"), type text}, {"MATERIAL", each Text.TrimStart(_,"0"), type text}, {"VENDOR_ACCT_NBR", each Text.TrimStart(_,"0"), type text}}),
+    #"Changed Type" = Table.TransformColumnTypes(#"Trimmed Text",{{"ACCT_ENTRY_DATE", type date}, {"ACCT_ENTRY_DATE_TIME", type date}, {"POSTING_DATE", type date}, {"VALUE_DATE", type date}, {"UPDTTM", type date}}),
+    #"Duplicated Column" = Table.DuplicateColumn(#"Changed Type", "PURCHASE_ORDER", "PURCHASE_ORDER - Copy"),
+    #"Duplicated Column1" = Table.DuplicateColumn(#"Duplicated Column", "PURCHASE_ORDER_ITEM", "PURCHASE_ORDER_ITEM - Copy"),
+    #"Merged Columns" = Table.CombineColumns(Table.TransformColumnTypes(#"Duplicated Column1", {{"PURCHASE_ORDER_ITEM - Copy", type text}}, "en-US"),{"PURCHASE_ORDER - Copy", "PURCHASE_ORDER_ITEM - Copy"},Combiner.CombineTextByDelimiter("_", QuoteStyle.None),"PO_Item"),
+    #"Filtered Rows" = Table.SelectRows(#"Merged Columns", each ([PO_Item] <> "_0") and ([ACCOUNT_NUM] = "145000" or [ACCOUNT_NUM] = "145300")),
+    SqlRows = Table.SelectRows(#"Filtered Rows", each [POSTING_DATE] <> null and [POSTING_DATE] < ExcelStart),
+    SqlKeyed = Table.AddColumn(SqlRows, "PO_Mtrl", each Blank([PURCHASE_ORDER]) & "_" & Blank([MATERIAL]), type text),
+    SqlPart = Table.AddColumn(SqlKeyed, "DATA_SOURCE", each SrcSql, type text),
 
-在 `Scale Price` 中，Rex 的最高报价区间明确写的是 **11–20 pcs**，但模型直接将其应用于：
+    // ===== Part 2: Excel (KE5Z export, same scope as the SQL filter above) =====
+    XlBook = Excel.Workbook(File.Contents(ExcelPath), null, true),
+    XlSheet = XlBook{[Item = "Sheet1", Kind = "Sheet"]}[Data],
+    XlHeaders = Table.PromoteHeaders(XlSheet, [PromoteAllScalars = true]),
+    XlSelected = Table.SelectColumns(XlHeaders, {
+        "Fiscal Year", "Posting Period", "Profit Center", "Account Number", "MSL Quantity", "Supplier", "User Name", "Text",
+        "Purchasing Document", "Purch. Doc. Item", "Material", "Posting Date",
+        "In profit center local currency", "In company code currency"}, MissingField.Error),
+    XlCleaned = Table.TransformColumns(XlSelected, {
+        {"Profit Center", ToKey, type nullable text}, {"Account Number", ToKey, type nullable text},
+        {"Supplier", ToKey, type nullable text}, {"Purchasing Document", ToKey, type nullable text},
+        {"Purch. Doc. Item", ToKey, type nullable text}, {"Material", ToKey, type nullable text},
+        {"User Name", ToText, type nullable text}, {"Text", ToText, type nullable text}}),
+    XlTyped = Table.TransformColumns(XlCleaned, {
+        {"Fiscal Year", ToNumber, type nullable number}, {"Posting Period", ToNumber, type nullable number},
+        {"Purch. Doc. Item", ToNumber, type nullable number}, {"MSL Quantity", ToNumber, type nullable number},
+        {"In profit center local currency", ToNumber, type nullable number},
+        {"In company code currency", ToNumber, type nullable number}, {"Posting Date", ToDate, type nullable date}}),
+    // Drops the SAP total row at the bottom and anything outside the Excel's date window or scope
+    XlRows = Table.SelectRows(XlTyped, each
+        [Posting Date] <> null and [Posting Date] >= ExcelStart and [Posting Date] < DetailsStart
+        and [Purchasing Document] <> null
+        and ([Account Number] = "145000" or [Account Number] = "145300")
+        and List.Contains(ProfitCenters, [Profit Center])),
+    XlRenamed = Table.RenameColumns(XlRows, {
+        {"Fiscal Year", "POSTING_YEAR"}, {"Posting Period", "POSTING_PERIOD"}, {"Profit Center", "PROFIT_CENTER"},
+        {"Account Number", "ACCOUNT_NUM"}, {"MSL Quantity", "QUANTITY"}, {"Supplier", "VENDOR_ACCT_NBR"},
+        {"User Name", "USER_ID"}, {"Text", "ITEM_TEXT"}, {"Purchasing Document", "PURCHASE_ORDER"},
+        {"Purch. Doc. Item", "PURCHASE_ORDER_ITEM"}, {"Material", "MATERIAL"}, {"Posting Date", "POSTING_DATE"},
+        {"In profit center local currency", "USD_CURRENCY_VALUE"}, {"In company code currency", "LOCAL_CURRENCY_VALUE"}}),
+    // KE5Z shows a receipt as a negative quantity; the SQL table shows it as positive
+    XlSigned = Table.TransformColumns(XlRenamed, {{"QUANTITY", each if _ = null then null else -_, type nullable number}}),
+    XlItemKey = Table.AddColumn(XlSigned, "PO_Item", each
+        Blank([PURCHASE_ORDER]) & "_" & (if [PURCHASE_ORDER_ITEM] = null then "" else Text.From([PURCHASE_ORDER_ITEM], "en-US")), type text),
+    XlMtrlKey = Table.AddColumn(XlItemKey, "PO_Mtrl", each Blank([PURCHASE_ORDER]) & "_" & Blank([MATERIAL]), type text),
+    XlCompany = Table.AddColumn(XlMtrlKey, "COMPANY_CODE", each "8093", type text),
+    XlPlant = Table.AddColumn(XlCompany, "PLANT", each "2750", type text),
+    XlCurrency = Table.AddColumn(XlPlant, "LOCAL_CURRENCY_CD", each "SGD", type text),
+    XlPart = Table.AddColumn(XlCurrency, "DATA_SOURCE", each SrcExcel, type text),
 
-| PN | 实际需求 | 使用的报价档 |
-|---|---:|---|
-| 103178908 | 252 | 11–20 |
-| 103346539 | 192 | 11–20 |
-| 103374251 | 24 | 11–20 |
-| 103240854 | 24 | 11–20 |
+    // ===== Part 3: PPV_Details (GR / Return lines of finance periods from DetailsStartPeriod) =====
+    DetRows = Table.SelectRows(PPV_Details, each
+        [Line Type] = "GR / Return" and [GR Date] <> null
+        and [Year] <> null and [Month] <> null and [Year] * 100 + [Month] >= DetailsStartPeriod),
+    DetSelected = Table.SelectColumns(DetRows, {
+        "GR Date", "Year", "Month", "PO", "PO Item", "Material", "Material Description", "Supplier", "Profit Center",
+        "Plant", "Last Ref Doc", "Last Mvt Type", "Qty", "Inventory Amt", "Calc Matapp"}),
+    DetRenamed = Table.RenameColumns(DetSelected, {
+        {"GR Date", "POSTING_DATE"}, {"Year", "POSTING_YEAR"}, {"Month", "POSTING_PERIOD"}, {"PO", "PURCHASE_ORDER"},
+        {"Material", "MATERIAL"}, {"Material Description", "ITEM_TEXT"}, {"Supplier", "VENDOR_ACCT_NBR"},
+        {"Profit Center", "PROFIT_CENTER"}, {"Plant", "PLANT"}, {"Last Ref Doc", "REF_DOCUMENT_NUM"},
+        {"Last Mvt Type", "MOVEMENT_TYPE"}, {"Qty", "QUANTITY"}, {"Inventory Amt", "USD_CURRENCY_VALUE"},
+        {"Calc Matapp", "CALC_MATAPP"}}),
+    DetItemNumber = Table.AddColumn(DetRenamed, "PURCHASE_ORDER_ITEM", each try Number.From([PO Item], "en-US") otherwise null, type nullable number),
+    DetItemKey = Table.AddColumn(DetItemNumber, "PO_Item", each Blank([PURCHASE_ORDER]) & "_" & Blank([PO Item]), type text),
+    DetMtrlKey = Table.AddColumn(DetItemKey, "PO_Mtrl", each Blank([PURCHASE_ORDER]) & "_" & Blank([MATERIAL]), type text),
+    DetNoItemText = Table.RemoveColumns(DetMtrlKey, {"PO Item"}),
+    DetCompany = Table.AddColumn(DetNoItemText, "COMPANY_CODE", each "8093", type text),
+    DetPart = Table.AddColumn(DetCompany, "DATA_SOURCE", each SrcDetails, type text),
 
-其中前三个料号的 Rex 报价占整个最低价基准采购金额的 **78.20%**。
-
-我做了一个敏感性分析：仅暂时排除这四条超出明确报价范围的候选，其他条件保持不变，重新计算。
-
-| 指标 | 原模型 | 排除超范围报价后 |
-|---|---:|---:|
-| 最低价采购金额 | $2,487,919 | $2,796,755 |
-| AHP 推荐金额 | $2,899,622 | $2,899,622 |
-| AHP 价格溢价 | 16.55% | **3.68%** |
-| 最低价方案 PPM | 40,424 | 9,202 |
-| AHP 方案 PPM | 9,698 | 9,698 |
-| 相对缺陷率变化 | 降低 76.01% | **升高 5.39%** |
-
-**这意味着你们 Methodology 里面最重要的商业结论——多付 16.5% 换取 76% 的质量改善——并不稳健。**
-
-这不是说 Rex 一定不能提供大批量报价，而是必须先确认价格和交期是否适用于实际采购数量。上述 PPM 也只是历史指标的加权估算。
-
-## 二、MOQ 处理存在实质性错误
-
-目前模型在需求低于 MOQ 时，使用最低档单价，却仍然按照需求数量计算采购金额。
-
-| PN | AHP 推荐 | 需求 | MOQ | 模型金额 | 满足 MOQ 的金额 |
-|---|---|---:|---:|---:|---:|
-| 103179161 | SBVN | 1 | 2 | $6,949 | $13,898 |
-| 103249432 | SBVN | 2 | 3 | $56,340 | $84,510 |
-| 103402668 | SBVN | 1 | 3 | $71,928 | $215,784 |
-
-如果维持原推荐供应商并强制满足 MOQ：
-
-- AHP 方案需要额外现金支出 **$178,975**。
-- 当前 MANUAL 方案需要额外现金支出 **$143,856**。
-
-尤其是 **103402668**，三家报价供应商的 MOQ 分别为 4、3、2 件，没有一家可以直接满足只买 1 件的要求。
-
-如果不允许超购，重新评分后，103179161 会改选 Knust，103249432 会改选 Ultra，103402668 则没有可行候选。这里尚未叠加审批限制。
-
-## 三、供应商是否 Approved，没有真正参与决策
-
-这是我认为采购业务上最大的风险之一。
-
-`Allocation!AG8:AG105` 中：
-
-- 20 条明确为 Approved。
-- 78 条实际存储为 Excel 的 `#N/A` 错误值。
-- 13 个有需求的料号中，只有 **3 个 AHP 第一名明确标记为 Approved**。
-
-当前手工方案中，还有以下四个料号没有任何明确 Approved 的候选：
-
-| PN | 当前分配供应商 | 金额 | 备注 |
-|---|---|---:|---|
-| 103346536 | Zhongnan | $75,147.47 | Consider FA |
-| 103374251 | Knust | $133,224.00 | No demand |
-| 103380961 | Zhongnan | $5,499.72 | No demand |
-| 103402668 | SBVN | $71,928.00 | 无明确批准 |
-| **合计** | | **$285,799.19** | |
-
-`#N/A` 不代表一定未获批准，但说明模型没有提供明确的批准依据。
-
-此外还有技术可比性问题：
-
-- Rex 的两个料号使用 PR140，而不是 SBO P550。
-- SBES 和 Ultra 的两个料号报价为 Rev A，RFQ 要求 Rev B。
-- Knust 大尺寸件存在图纸偏差、豁免申请及每个 PN $2,400 的 FAI 费用，未计入单价。
-
-这些条件应当在评分之前处理，而不是仅仅放在 Remarks 里面。
-
-## 四、AHP 方法本身存在一个根本性问题
-
-你们先人工设定了权重：
-
-| 评价指标 | 权重 |
-|---|---:|
-| Price | 60% |
-| Quality | 20% |
-| OTD | 10% |
-| Lead Time | 10% |
-
-然后在 `Methodology!C33:H36` 中，用权重比例反推判断矩阵：
-
-\[
-a_{ij}=\frac{w_i}{w_j}
-\]
-
-这样构造的矩阵，只要权重为正，理论上就必然满足：
-
-\[
-\lambda_{\max}=4,\quad CI=0,\quad CR=0
-\]
-
-**所以你们现在的 CR = 0，并不能证明权重合理。**
-
-即使将价格权重设置为 90%，用同样的方法仍然可以得到完美的一致性。
-
-严格来说，目前的模型更接近 **Weighted Scoring Model（加权评分模型）**，而不是通过独立两两比较推导权重的完整 AHP。
-
-如果要真正使用 AHP，建议由 Procurement、Quality、Engineering、Supply Chain 独立完成四个指标之间的六组两两比较，再计算权重和一致性。
-
-## 五、Excel 公式和控制逻辑还有这些问题
-
-| 问题 | 位置 | 影响 |
-|---|---|---|
-| 分单后交期没有重新计算 | Allocation!P41 | Knust 分到12件，应为122.5天，却仍显示136.5天 |
-| 出现小数件 | Allocation!I列 | 75.6、100.8、57.6件等，共6行，无法直接下单 |
-| 淘汰供应商仍参与归一化 | Detail!M、P、U列 | 不合格报价仍可能影响其他供应商排名 |
-| 缺失数据可能反而提高分数 | Detail!L、Q、R列 | 数据不完整的供应商可能获得不合理优势 |
-| 同分或同价可能重复计算金额 | Detail!T、U列 | Methodology 可能重复累计全部需求 |
-| 零需求仍计入已分配统计 | Methodology!C52:C54 | 实际有需求13个料号，却显示14个 |
-| 权重及门槛缺少充分输入限制 | Methodology | 错误输入可能继续产生评分结果 |
-
-其中，当前最低 OTD 为50%、最高 PPM 为100,000，**全部98条候选都通过了门槛**。现有 Gate 实际上没有起到淘汰作用。
-
-## 六、当前实际分配方案与 AHP 推荐差距很大
-
-| 指标 | 最低价方案 | AHP 推荐 | 当前手工分配 |
-|---|---:|---:|---:|
-| Spend | $2,487,919 | $2,899,622 | $3,270,089 |
-| PPM | 40,424 | 9,698 | 18,726 |
-| OTD | 57.11% | 75.27% | 79.99% |
-| Lead Time | 418天 | 127天 | 160天 |
-| PPV | $853,305 | $475,580 | $105,113 |
-
-当前手工方案比 AHP 推荐方案多支出 **$370,467.70（12.78%）**。
-
-其中两个料号贡献了76.26%的差额：
-
-| PN | 手工方案额外支出 |
-|---|---:|
-| 103346539 | $214,180.22 |
-| 103240854 | $68,328.00 |
-
-这不一定代表浪费，因为还需要考虑审批、产能和供应风险分散。但这些额外成本应该有明确的业务理由，并且在管理层汇报时单独解释。
-
-另外，首页 Knust 排名第一，是因为它的**分配采购金额最高**，不是因为它的综合能力排名第一。
-
-## 七、我建议下一版模型采用四层决策结构
-
-| 层级 | 决策内容 |
-|---|---|
-| **第一层：Qualification** | Approved、材料、图纸版本、FA、技术偏差、质量门槛 |
-| **第二层：Commercial** | MOQ、订单倍数、真实数量档、运费、关税、FAI、到岸成本 |
-| **第三层：AHP Scoring** | 在合格且可比的候选中进行综合评分及敏感性分析 |
-| **第四层：Allocation** | 产能、整数件、交付日期、多供应商策略、最终采购成本 |
-
-**我的总体评价是：你们这个模型的基础框架不错，尤其是数据分层、阶梯报价和情景对比的设计。但现在最需要解决的不是调整60%的价格权重，而是确保参与比较的供应商真正合格、报价真正可比、采购方案真正可执行。**
-
-在这些问题解决之前，可以用于供应商初筛和谈判分析，但不宜直接作为最终 Award 的审批依据。
+    // ===== Combine, build the PO + material + date key, and fix the data types =====
+    Combined = Table.Combine({SqlPart, XlPart, DetPart}),
+    WithDateKey = Table.AddColumn(Combined, "PO_Mtrl_Date", each
+        if [POSTING_DATE] = null then null
+        else Text.Upper(Blank([PO_Mtrl]) & "_" & Date.ToText(Date.From([POSTING_DATE]), "yyyy-MM-dd", "en-US")), type nullable text),
+    TypeMap = {
+        {"PO_Item", type text}, {"PO_Mtrl", type text}, {"PO_Mtrl_Date", type text}, {"DATA_SOURCE", type text},
+        {"POSTING_DATE", type date}, {"POSTING_YEAR", type number}, {"POSTING_PERIOD", type number},
+        {"PURCHASE_ORDER", type text}, {"PURCHASE_ORDER_ITEM", type number}, {"MATERIAL", type text},
+        {"VENDOR_ACCT_NBR", type text}, {"PROFIT_CENTER", type text}, {"ACCOUNT_NUM", type text},
+        {"COMPANY_CODE", type text}, {"PLANT", type text}, {"LOCAL_CURRENCY_CD", type text},
+        {"ITEM_TEXT", type text}, {"USER_ID", type text}, {"REF_DOCUMENT_NUM", type text}, {"MOVEMENT_TYPE", type text},
+        {"QUANTITY", type number}, {"USD_CURRENCY_VALUE", type number}, {"LOCAL_CURRENCY_VALUE", type number},
+        {"CALC_MATAPP", type number},
+        // columns that only the SQL part fills: kept on the types they had before
+        {"ACCT_DOC_NBR", type text}, {"ACCT_DOC_ITM", Int64.Type}, {"ACCT_ENTRY_DATE", type date},
+        {"ACCT_ENTRY_DATE_TIME", type date}, {"VALUE_DATE", type date}, {"UPDTTM", type date},
+        {"ORDER_NUMBER", type text}, {"ORDER_TYPE", type text}, {"SPECIAL_STOCK", type text},
+        {"REF_DOCUMENT_ITEM", type number}, {"LI_DOC_TYPE", type text}, {"OBJECT_TYPE", type number}, {"ACTIVITY", type text}},
+    ExistingColumns = Table.ColumnNames(WithDateKey),
+    Result = Table.TransformColumnTypes(WithDateKey, List.Select(TypeMap, each List.Contains(ExistingColumns, _{0})), "en-US")
+in
+    Result
