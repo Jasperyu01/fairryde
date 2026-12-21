@@ -45,8 +45,10 @@ let
         else if v is text then (if Text.Trim(v) = "" then null else DateTime.FromText(Text.Trim(v), "en-US"))
         else DateTime.From(v),
 
-    // ===== Part 1: SQL. Same query and same first steps as before; only rows posted before ExcelStart are kept =====
-    Source = Sql.Database("SCGREPORTING", "QV_GENERAL", [Query="SELECT *#(lf)FROM [QV_GENERAL].[dbo].[GLPCA_ACTUAL_LI] WITH (NOLOCK)#(lf)WHERE PRFT_CNTR IN (#(lf)    '8081111599', #(lf)    '8081111699', #(lf)    '8081111830', #(lf)    '8081111860', #(lf)    '8081111880' #(lf))#(lf)AND PLANT = '2750'#(lf)AND ACCT_NBR = '0000500332'#(lf)AND FISCAL_YEAR >= '2024'"]),
+    // ===== Part 1: SQL. Same first steps as before; only rows posted before ExcelStart are kept =====
+    // The SQL itself already keeps only posting dates before 1 Jul 2026, so far fewer rows come back.
+    // SqlRows below does the same and stays as a safety net. If ExcelStart is ever changed, change the date in the SQL as well.
+    Source = Sql.Database("SCGREPORTING", "QV_GENERAL", [Query="SELECT *#(lf)FROM [QV_GENERAL].[dbo].[GLPCA_ACTUAL_LI] WITH (NOLOCK)#(lf)WHERE PRFT_CNTR IN (#(lf)    '8081111599', #(lf)    '8081111699', #(lf)    '8081111830', #(lf)    '8081111860', #(lf)    '8081111880' #(lf))#(lf)AND PLANT = '2750'#(lf)AND ACCT_NBR = '0000500332'#(lf)AND FISCAL_YEAR >= '2024'#(lf)AND POST_DTTM < '20260701'"]),
     #"Changed Type" = Table.TransformColumnTypes(Source,{{"OID", type text}, {"FISCAL_YEAR", type text}, {"POSTING_PERIOD", type text}, {"FISCAL_YR", type text}, {"PRCH_DOC_ITM_NBR", type text}}),
     #"Trimmed Text" = Table.TransformColumns(#"Changed Type",{{"LI_REC_NBR", each Text.TrimStart(_,"0"), type text}, {"ACCT_DOC_NBR", each Text.TrimStart(_,"0"), type text}, {"ACCT_NBR", each Text.TrimStart(_,"0"), type text}, {"MTRL_NBR", each Text.TrimStart(_,"0"), type text}, {"VENDOR_ACCT_NBR", each Text.TrimStart(_,"0"), type text}}),
     SqlRows = Table.SelectRows(#"Trimmed Text", each [POST_DTTM] <> null and DateTime.From([POST_DTTM]) < ExcelStart),
