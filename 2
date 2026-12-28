@@ -17,6 +17,12 @@
 //   link per row. The approval flows are not changed. After a request is approved and its PO price is amended, the buyer
 //   clicks its link: BuyerStatus -> "PO Price Updated". The PCR_StatusUpdate page only accepts the click once the
 //   Request Status starts with "Approved". A failed email does not undo the submission.
+// (2026-12-02) The emails no longer depend on what was typed into the Requestor Email column of the template.
+//   Outlook refuses a whole email when one recipient is not a valid address, so a name, "Name <address>" or stray text
+//   in that column stopped the email to Strategic Sourcing. Now only the well-formed addresses of the cell are used
+//   (rReqMail); a row without one uses the person who uploads instead and the notification says so.
+//   If Outlook still refuses the email to Strategic Sourcing, it is sent once more without anyone in cc.
+//   When an email cannot be sent, the reason given by Outlook is shown in the notification (colMailNote).
 // (2026-11) The open-request check (existingPNVendor) now filters PN + Vendor Code on the server, so it also
 //   works when the list has more than 2,000 items.
 // (2026-11) Write -> run approval flow -> keep or roll back, row by row:
@@ -474,6 +480,28 @@ If(
                                                     rStratName: StrategicClean,
                                                     rStratEmail: StratTeamEmail,
                                                     rRequestorEmail: Trim(RequestorEmailVar),
+                                                    // 2026-12-02: the well-formed email address(es) found in the Requestor Email cell, in lower case, joined with "; "
+                                                    // (empty when there is none). The cell is free text: "," ";" "<" ">" separate its parts, and a part counts as an
+                                                    // address only if it has no space, exactly one "@" with text before it, a "." in the part after the "@",
+                                                    // and no "." at the start, at the end, next to the "@" or twice in a row.
+                                                    rReqMail: Concat(
+                                                        Distinct(
+                                                            Filter(
+                                                                ForAll(
+                                                                    Split(Substitute(Substitute(Substitute(RequestorEmailVar, ",", ";"), "<", ";"), ">", ";"), ";") As _p,
+                                                                    // Char(34) = double quote (Parse Data has already turned non-breaking spaces and line breaks into spaces)
+                                                                    { addr: Substitute(Lower(Trim(Substitute(_p.Value, Char(34), ""))), "mailto:", "") }
+                                                                ),
+                                                                !IsBlank(addr) && !(" " in addr) &&
+                                                                Len(addr) - Len(Substitute(addr, "@", "")) = 1 && !StartsWith(addr, "@") &&
+                                                                "." in Last(Split(addr, "@")).Value &&
+                                                                !StartsWith(addr, ".") && Right(addr, 1) <> "." && !(".@" in addr) && !("@." in addr) && !(".." in addr)
+                                                            ),
+                                                            addr
+                                                        ),
+                                                        Value,
+                                                        "; "
+                                                    ),
                                                     rRequestor: RequestorVar,
                                                     rDescription: DescriptionVar,
                                                     rVendorName: VendorNameVar,
@@ -502,6 +530,11 @@ If(
                 //   sourcing: Request Status "Auto Approved" -> "SAP Updated";  buyer: BuyerStatus -> "PO Price Updated".
                 // Up to 50 rows also get one link for all rows (for the buyer only when all rows have the same requestor).
                 // A failed email does NOT undo the auto-approval; the notification below names who still has to be told.
+                // 2026-12-02: cc = the well-formed requestor address(es) of the rows (rReqMail); a row without one puts the
+                // person who uploads in cc. If Outlook refuses the email, it is sent once more without anyone in cc, so that
+                // nothing in the cc line can stop the email to Strategic Sourcing (the email is then in the user's Sent Items).
+                // colMailNote keeps what Outlook answered: "pinfo failed" / "pinfo no cc" (sent at the second attempt) / "buyer failed".
+                Clear(colMailNote);
                 ClearCollect(
                     colPinfoMail,
                     ForAll(
@@ -519,17 +552,18 @@ If(
                                 {
                                     _n: CountRows(_rows),
                                     _ids: Concat(_rows, Text(rID), ","),
-                                    _oneBuyer: CountRows(Distinct(_rows, Lower(rRequestorEmail))) = 1
+                                    _oneBuyer: CountRows(Distinct(_rows, Lower(rRequestorEmail))) = 1,
+                                    // 2026-12-02: the requestors in cc
+                                    _cc: Concat(Distinct(_rows, Coalesce(rReqMail, Lower(User().Email))), Value, "; ")
                                 },
-                                {
-                                    mStratName: First(_rows).rStratName,
-                                    mTPCIDs: Concat(_rows, rTPCID, ", "),
-                                    mOK: IfError(
-                                        Office365Outlook.SendEmailV2(
-                                            _g.Value,
+                                // 2026-12-02: subject and body are kept in _subject and _body, because the email may be sent a second time
+                                With(
+                                    {
+                                        _subject:
                                             // 2026-11-27: the subject starts with "[", a warning sign and "Action Required]". The warning sign (Unicode 9888
                                             // followed by 65039) is written with UniChar, so this formula holds plain ASCII text only.
                                             "[" & UniChar(9888) & UniChar(65039) & "Action Required] " & Text(_n) & " price change(s) auto-approved: please update pinfo and PO price",
+                                        _body:
                                             "<div style='font-family:Segoe UI,Arial,sans-serif;font-size:10pt'>" &
                                             "<p>Hi " & First(_rows).rStratName & ",</p>" &
                                             "<p>The price change request(s) below were <b>auto-approved</b> by the PCR app (estimated annual impact below USD 2,000), so no approval is needed.<br>" &
@@ -578,18 +612,28 @@ If(
                                             ) &
                                             "</table>" &
                                             "<p style='color:#808080;font-size:9pt'>Each link only needs to be clicked once. Sent by the PCR app (Mass Upload) on behalf of " & User().FullName & ".</p>" &
-                                            "</div>",
-                                            {
-                                                Cc: Coalesce(
-                                                    Concat(Distinct(Filter(_rows, !IsBlank(rRequestorEmail)), rRequestorEmail), Value, "; "),
-                                                    User().Email
+                                            "</div>"
+                                    },
+                                    {
+                                        mStratName: First(_rows).rStratName,
+                                        mTPCIDs: Concat(_rows, rTPCID, ", "),
+                                        mOK: IfError(
+                                            Office365Outlook.SendEmailV2(_g.Value, _subject, _body, { Cc: Coalesce(_cc, User().Email) }),
+                                            // Outlook refused the email: once more, without anyone in cc
+                                            With(
+                                                { _why: Coalesce(FirstError.Message, "unknown error") },
+                                                IfError(
+                                                    Office365Outlook.SendEmailV2(_g.Value, _subject, _body),
+                                                    Collect(colMailNote, { nKind: "pinfo failed", nTPCIDs: Concat(_rows, rTPCID, ", "), nText: Coalesce(FirstError.Message, "unknown error") });
+                                                    false,
+                                                    Collect(colMailNote, { nKind: "pinfo no cc", nTPCIDs: Concat(_rows, rTPCID, ", "), nText: _why });
+                                                    true
                                                 )
-                                            }
-                                        ),
-                                        false,
-                                        true
-                                    )
-                                }
+                                            ),
+                                            true
+                                        )
+                                    }
+                                )
                             )
                         )
                     )
@@ -598,6 +642,8 @@ If(
                 // ===== STEP 2b (2026-11-30): EMAIL TO THE REQUESTOR (BUYER) FOR THE ROWS SENT FOR APPROVAL =====
                 // One email per requestor email address with all of their rows of this batch that were sent for approval,
                 // sent from the user's own mailbox, no copy to anyone else. A row without a requestor email goes to the user.
+                // 2026-12-02: the address is the well-formed one of the Requestor Email cell (rReqMail); a row without one
+                // goes to the person who uploads.
                 // Every row has a buyer link that opens the PCR_StatusUpdate page of this app. The link changes
                 // BuyerStatus to "PO Price Updated" once the request is approved; before that it changes nothing.
                 // Up to 50 rows also get one link for all rows (requests that are not approved yet are skipped by the page).
@@ -605,10 +651,10 @@ If(
                 ClearCollect(
                     colBuyerMail,
                     ForAll(
-                        Distinct(Filter(colSubmitResults, rOK && rApproval), rRequestorEmail) As _g,
+                        Distinct(Filter(colSubmitResults, rOK && rApproval), Coalesce(rReqMail, Lower(User().Email))) As _g,
                         With(
                             {
-                                _rows: Filter(colSubmitResults, rOK && rApproval && rRequestorEmail = _g.Value),
+                                _rows: Filter(colSubmitResults, rOK && rApproval && Coalesce(rReqMail, Lower(User().Email)) = _g.Value),
                                 _td: "<td style='border:1px solid #bfbfbf;padding:4px 8px'>",
                                 _th: "<td style='border:1px solid #bfbfbf;padding:4px 8px;background:#f2f2f2;font-weight:bold'>",
                                 _warn: "<span style='color:#C00000;font-size:12pt'>&#10071;</span> ",
@@ -671,6 +717,8 @@ If(
                                             "<p style='color:#808080;font-size:9pt'>If you click a link before its request is approved, nothing is changed and you can click it again later. Each request only needs to be confirmed once. Sent by the PCR app (Mass Upload) on behalf of " & User().FullName & ".</p>" &
                                             "</div>"
                                         ),
+                                        // 2026-12-02: keep the reason given by Outlook for the notification
+                                        Collect(colMailNote, { nKind: "buyer failed", nTPCIDs: Concat(_rows, rTPCID, ", "), nText: Coalesce(FirstError.Message, "unknown error") });
                                         false,
                                         true
                                     )
@@ -688,7 +736,11 @@ If(
                         autoRows: Filter(colSubmitResults, rOK && rAuto),
                         // 2026-11-30: rows sent for approval, and the buyer emails that failed (STEP 2b)
                         apprRows: Filter(colSubmitResults, rOK && rApproval),
-                        buyerMailBad: Filter(colBuyerMail, !bOK)
+                        buyerMailBad: Filter(colBuyerMail, !bOK),
+                        // 2026-12-02: pinfo emails that went out only at the second attempt (nobody in cc), and submitted
+                        // rows whose Requestor Email cell holds text but no well-formed address (their email went to the user)
+                        noCcMail: Filter(colMailNote, nKind = "pinfo no cc"),
+                        badReqRows: Filter(colSubmitResults, rOK && (rAuto || rApproval) && !IsBlank(rRequestorEmail) && IsBlank(rReqMail))
                     },
                     With(
                         {
@@ -703,7 +755,15 @@ If(
                                     CountRows(Filter(colPinfoMail, !mOK)) = 0,
                                     " Strategic Sourcing (" & Concat(colPinfoMail, mStratName, ", ") & ") has been emailed to update the pinfo (requestors in cc). After the PO prices are amended, click the buyer link in that email.",
                                     " The pinfo email could not be sent, please ask them to update the pinfo: " &
-                                    Concat(Filter(colPinfoMail, !mOK), mStratName & " (" & mTPCIDs & ")", "; ") & "."
+                                    Concat(Filter(colPinfoMail, !mOK), mStratName & " (" & mTPCIDs & ")", "; ") & "." &
+                                    " Reason given by Outlook: " & Left(First(Filter(colMailNote, nKind = "pinfo failed")).nText, 300)
+                                ) &
+                                // 2026-12-02: sent at the second attempt, without anyone in cc
+                                If(
+                                    CountRows(noCcMail) = 0,
+                                    "",
+                                    " Outlook did not accept the requestor in cc for " & Concat(noCcMail, nTPCIDs, "; ") &
+                                    ", so that email was sent without cc: please forward it from your Sent Items to the requestor."
                                 )
                             ),
                             // 2026-11-30: rows sent for approval and the result of the buyer emails (STEP 2b)
@@ -715,19 +775,31 @@ If(
                                     CountRows(buyerMailBad) = 0,
                                     "the requestor (" & Concat(colBuyerMail, bName, ", ") & ") got an email with the PO price link(s). Keep it, and click a link after its request is approved and the PO price is amended.",
                                     "the email with the PO price link(s) could not be sent to " &
-                                    Concat(buyerMailBad, bName & " (" & bTPCIDs & ")", "; ") & ". Please tell the PCR admin."
+                                    Concat(buyerMailBad, bName & " (" & bTPCIDs & ")", "; ") & ". Please tell the PCR admin." &
+                                    " Reason given by Outlook: " & Left(First(Filter(colMailNote, nKind = "buyer failed")).nText, 300)
                                 )
+                            ),
+                            // 2026-12-02: rows whose Requestor Email is not an email address
+                            reqText: If(
+                                CountRows(badReqRows) = 0,
+                                "",
+                                " The Requestor Email of " & Concat(FirstN(badReqRows, 10), rTPCID, ", ") & If(CountRows(badReqRows) > 10, ", ...", "") &
+                                " is not a valid email address, so the email for the requestor went to you: please forward it to the requestor."
                             )
                         },
                         If(
                             CountRows(badRows) = 0,
                             Notify(
-                                "Submitted " & Text(CountRows(okRows)) & " row(s)." & autoText & buyerText,
-                                If(CountRows(Filter(colPinfoMail, !mOK)) = 0 && CountRows(buyerMailBad) = 0, NotificationType.Success, NotificationType.Warning)
+                                "Submitted " & Text(CountRows(okRows)) & " row(s)." & autoText & buyerText & reqText,
+                                If(
+                                    CountRows(Filter(colPinfoMail, !mOK)) = 0 && CountRows(buyerMailBad) = 0 && CountRows(noCcMail) = 0 && CountRows(badReqRows) = 0,
+                                    NotificationType.Success,
+                                    NotificationType.Warning
+                                )
                             ),
                             Notify(
                                 "Submitted " & Text(CountRows(okRows)) & " of " & Text(CountRows(colSubmitResults)) &
-                                " row(s)." & autoText & buyerText & " Not submitted, press Submit again to retry: " &
+                                " row(s)." & autoText & buyerText & reqText & " Not submitted, press Submit again to retry: " &
                                 Concat(
                                     FirstN(badRows, 10),
                                     rPN & " [" & rFailedAt & " failed" & If(rCleanedUp, "", "; record still in SharePoint, tell the PCR admin") & "]",
